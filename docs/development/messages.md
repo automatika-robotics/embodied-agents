@@ -6,27 +6,28 @@ EmbodiedAgents defines custom ROS2 message and action types for data that does n
 
 The following custom messages are defined in the `automatika_embodied_agents` package under `msg/`:
 
-| Message | File | Description |
-|---|---|---|
-| `Point2D` | `Point2D.msg` | A 2D point with `x` and `y` float fields. Used as a building block in other messages. |
-| `Bbox2D` | `Bbox2D.msg` | A 2D bounding box with `top_left_x`, `top_left_y`, `bottom_right_x`, `bottom_right_y`. |
-| `Detections2D` | `Detections2D.msg` | Object detection results: arrays of `scores`, `labels`, `boxes` (Bbox2D[]), plus optional `image` and `depth`. |
-| `Detections2DMultiSource` | `Detections2DMultiSource.msg` | An array of `Detections2D` for multi-camera setups. |
-| `Bbox3D` | `Bbox3D.msg` | A 3D bounding box: `center` (Pose) and `size` (Vector3, full extents in meters). Assignable to `vision_msgs/BoundingBox3D` and usable as a MoveIt BOX primitive. |
-| `Detections3D` | `Detections3D.msg` | Detected objects in metric space: `scores`, `labels`, `boxes` (Bbox3D[]) in `header.frame_id`, plus `depth_validity` per box and the `boxes_2d`/`source_frame` they were lifted from. |
-| `Trackings` | `Trackings.msg` | Tracked object data: `ids`, `labels`, `boxes`, `centroids`, `estimated_velocities`, plus source image. |
-| `TrackingsMultiSource` | `TrackingsMultiSource.msg` | An array of `Trackings` for multi-camera tracking. |
-| `StreamingString` | `StreamingString.msg` | A string with `stream` (bool) and `done` (bool) flags for token-by-token LLM output. |
-| `Video` | `Video.msg` | A sequence of `Image` and/or `CompressedImage` frames bundled as a single message. |
-| `PointsOfInterest` | `PointsOfInterest.msg` | A list of `Point2D` coordinates on an image, plus the source image/depth. |
-| `Decision` | `Decision.msg` | A decision model's answer to one typed question: the question `id` and `type`, the `choice`, `score` or `noul` (probability of yes) answer with its `confidence`, and the `options` with their `probabilities`. |
+| Message                   | File                          | Description                                                                                                                                                                                                                                                                     |
+| ------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Point2D`                 | `Point2D.msg`                 | A 2D point with `x` and `y` float fields. Used as a building block in other messages.                                                                                                                                                                                           |
+| `Bbox2D`                  | `Bbox2D.msg`                  | A 2D bounding box with `top_left_x`, `top_left_y`, `bottom_right_x`, `bottom_right_y`.                                                                                                                                                                                          |
+| `Detections2D`            | `Detections2D.msg`            | Object detection results: arrays of `scores`, `labels`, `boxes` (Bbox2D[]), plus optional `image` and `depth`.                                                                                                                                                                  |
+| `Detections2DMultiSource` | `Detections2DMultiSource.msg` | An array of `Detections2D` for multi-camera setups.                                                                                                                                                                                                                             |
+| `Bbox3D`                  | `Bbox3D.msg`                  | A 3D bounding box: `center` (Pose) and `size` (Vector3, full extents in meters). Assignable to `vision_msgs/BoundingBox3D` and usable as a MoveIt BOX primitive.                                                                                                                |
+| `Detections3D`            | `Detections3D.msg`            | Detected objects in metric space: `scores`, `labels`, `boxes` (Bbox3D[]) in `header.frame_id`, plus `depth_validity` per box and the `boxes_2d`/`source_frame` they were lifted from.                                                                                           |
+| `Trackings`               | `Trackings.msg`               | Tracked object data: `ids`, `labels`, `boxes`, `centroids`, `estimated_velocities`, plus source image.                                                                                                                                                                          |
+| `TrackingsMultiSource`    | `TrackingsMultiSource.msg`    | An array of `Trackings` for multi-camera tracking.                                                                                                                                                                                                                              |
+| `StreamingString`         | `StreamingString.msg`         | A richer string with `stream` (bool) and `done` (bool) flags for token-by-token LLM output. In a spoken conversation it also carries the `turn_id` of the user's turn it belongs to, its position `seq` in the stream and, when known, the `speaker`, `language` and `emotion`. |
+| `VoiceSignal`             | `VoiceSignal.msg`             | A change in a spoken conversation: its `kind` (the user started or stopped speaking, a turn ended, the agent started or stopped speaking, ...) and `turn_id`, with the spoken `text` when a reply stops. Made for event conditions.                                             |
+| `Video`                   | `Video.msg`                   | A sequence of `Image` and/or `CompressedImage` frames bundled as a single message.                                                                                                                                                                                              |
+| `PointsOfInterest`        | `PointsOfInterest.msg`        | A list of `Point2D` coordinates on an image, plus the source image/depth.                                                                                                                                                                                                       |
+| `Decision`                | `Decision.msg`                | A decision model's answer to one typed question: the question `id` and `type`, the `choice`, `score` or `noul` (probability of yes) answer with its `confidence`, and the `options` with their `probabilities`.                                                                 |
 
 ### Action Types
 
-| Action | File | Description |
-|---|---|---|
-| `VisionLanguageAction` | `VisionLanguageAction.action` | ROS2 action for VLA inference. Defines goal, feedback, and result for vision-language-action loops. |
-| `MoveManipulator` | `MoveManipulator.action` | ROS2 action served by the MoveIt component. The goal carries a motion `mode` (pose, joints, named, cartesian, pick, place) with its target fields; feedback reports the current step; the result carries success, a message and the MoveIt error code. |
+| Action                 | File                          | Description                                                                                                                                                                                                                                            |
+| ---------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VisionLanguageAction` | `VisionLanguageAction.action` | ROS2 action for VLA inference. Defines goal, feedback, and result for vision-language-action loops.                                                                                                                                                    |
+| `MoveManipulator`      | `MoveManipulator.action`      | ROS2 action served by the MoveIt component. The goal carries a motion `mode` (pose, joints, named, cartesian, pick, place) with its target fields; feedback reports the current step; the result carries success, a message and the MoveIt error code. |
 
 ## The `SupportedType` System
 

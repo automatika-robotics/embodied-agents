@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import MagicMock, PropertyMock
 
 from agents.config import LLMConfig
-from agents.ros import Topic
+from agents.ros import StreamingString, Topic
 from agents.components.llm import LLM
 from agents.utils import get_prompt_template
 from tests.conftest import mock_component_internals
@@ -775,3 +775,41 @@ class TestComponentActionToolResults:
         result = self._call(llm, None)
 
         assert result.startswith("Error:") and "no response" in result
+
+
+class TestStreamingStringMessage:
+    def test_a_chunk_carries_its_turn_and_its_place_in_the_stream(self):
+        msg = StreamingString.convert(
+            "Hello,", stream=True, done=False, turn_id=7, seq=2
+        )
+        assert (msg.turn_id, msg.seq) == (7, 2)
+        assert (msg.data, msg.stream, msg.done) == ("Hello,", True, False)
+
+    def test_what_a_user_said_carries_what_is_known_about_the_speech(self):
+        from builtin_interfaces.msg import Time
+
+        ended = Time(sec=12, nanosec=5)
+        msg = StreamingString.convert(
+            "come here",
+            turn_id=3,
+            speaker="ada",
+            language="en",
+            emotion="happy",
+            stamp=ended,
+        )
+        assert (msg.data, msg.turn_id, msg.done) == ("come here", 3, True)
+        assert (msg.speaker, msg.language, msg.emotion) == ("ada", "en", "happy")
+        assert msg.header.stamp == ended
+
+    def test_text_outside_a_conversation_leaves_the_rest_empty(self):
+        msg = StreamingString.convert("Hello")
+        assert (msg.turn_id, msg.seq) == (0, 0)
+        assert msg.speaker == msg.language == msg.emotion == ""
+
+    def test_event_conditions_read_who_spoke(self):
+        topic = Topic(name="heard", msg_type="StreamingString")
+        condition = topic.msg.speaker == "ada"
+        assert condition.evaluate({
+            "heard": StreamingString.convert("come here", speaker="ada")
+        })
+        assert not condition.evaluate({"heard": StreamingString.convert("come here")})

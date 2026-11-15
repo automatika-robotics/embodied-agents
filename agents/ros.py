@@ -97,6 +97,7 @@ from automatika_embodied_agents.msg import (
     Decision as ROSDecision,
     StreamingString as ROSStreamingString,
     Video as ROSVideo,
+    VoiceSignal as ROSVoiceSignal,
     Trackings as ROSTrackings,
     TrackingsMultiSource as ROSTrackingsMultiSource,
     PointsOfInterest as ROSPointsOfInterest,
@@ -120,6 +121,7 @@ from .utils.actions import JointsData
 __all__ = [
     "String",
     "StreamingString",
+    "VoiceSignal",
     "Decision",
     "Video",
     "Audio",
@@ -289,6 +291,8 @@ class StreamingString(SupportedType):
 
     This type represents a string that is being streamed (e.g., token by token from an LLM).
     It contains fields to indicate if the stream is active and if the transmission is complete.
+    In a spoken conversation it also carries the user's turn the text belongs to and, when
+    known, who spoke, in which language and in what tone.
 
     **ROS2 Message Type**: `automatika_embodied_agents/msg/StreamingString`
     """
@@ -303,10 +307,21 @@ class StreamingString(SupportedType):
         stream: bool = False,
         done: bool = True,
         stamp: Optional[Any] = None,
+        turn_id: int = 0,
+        seq: int = 0,
+        speaker: str = "",
+        language: str = "",
+        emotion: str = "",
         **_,
     ) -> ROSStreamingString:
         """
         Takes a string and streaming info to return a streaming string custom msg
+
+        :param turn_id: The user's turn the text belongs to, 0 when there is none
+        :param seq: Position of the text in its stream, counted from 0
+        :param speaker: Who spoke, empty when unknown
+        :param language: Language code of the text, empty when unknown
+        :param emotion: Tone of the speech, empty when unknown
         :return: ROSStreamingString
         """
         msg = ROSStreamingString()
@@ -316,6 +331,61 @@ class StreamingString(SupportedType):
         msg.stream = stream
         msg.done = done
         msg.data = output
+        msg.turn_id = turn_id
+        msg.seq = seq
+        msg.speaker = speaker
+        msg.language = language
+        msg.emotion = emotion
+        return msg
+
+
+class VoiceSignal(SupportedType):
+    """
+    Wraps the `automatika_embodied_agents.msg.VoiceSignal` message type.
+
+    This type represents a change in a spoken conversation, such as the user
+    starting to speak or a reply of the agent ending.
+
+    **ROS2 Message Type**: `automatika_embodied_agents/msg/VoiceSignal`
+    """
+
+    _ros_type = ROSVoiceSignal
+
+    USER_STARTED: int = ROSVoiceSignal.USER_STARTED
+    USER_STOPPED: int = ROSVoiceSignal.USER_STOPPED
+    TURN_ENDED: int = ROSVoiceSignal.TURN_ENDED
+    TURN_CANCELLED: int = ROSVoiceSignal.TURN_CANCELLED
+    INTERRUPTED: int = ROSVoiceSignal.INTERRUPTED
+    AGENT_STARTED: int = ROSVoiceSignal.AGENT_STARTED
+    AGENT_STOPPED: int = ROSVoiceSignal.AGENT_STOPPED
+
+    @classmethod
+    def convert(
+        cls,
+        output: int,
+        turn_id: int = 0,
+        text: str = "",
+        complete: bool = False,
+        stamp: Optional[Any] = None,
+        **_,
+    ) -> ROSVoiceSignal:
+        """
+        Takes the kind of a signal and what it is about to return a voice signal msg
+
+        :param output: The kind of signal, one of the kinds of this class
+        :param turn_id: The user's turn the signal is about, 0 when there is none
+        :param text: For AGENT_STOPPED, the part of the reply that was spoken
+        :param complete: For AGENT_STOPPED, whether the reply was spoken to its end
+        :param stamp: When the change happened, else the time of publishing
+        :return: ROSVoiceSignal
+        """
+        msg = ROSVoiceSignal()
+        if stamp is not None:
+            msg.header.stamp = stamp
+        msg.kind = output
+        msg.turn_id = turn_id
+        msg.text = text
+        msg.complete = complete
         return msg
 
 
@@ -925,6 +995,7 @@ class JointState(SupportedType):
 
 agent_types = [
     StreamingString,
+    VoiceSignal,
     Decision,
     Video,
     Detections,

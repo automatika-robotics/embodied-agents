@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from agents.config import SpeechToTextConfig
-from agents.ros import Topic
+from agents.ros import Action, Topic, VoiceSignal
 from agents.components.speechtotext import SpeechToText
 from tests.conftest import mock_component_internals
 
@@ -150,9 +150,7 @@ class TestWakeWordSpotter:
         bundle = self._bundle_with_tokens(tmp_path, ["▁HEY", "▁JARVIS"])
         spm = self._mock_sentencepiece({"HEY JARVIS": ["▁HEY", "▁JARVIS"]})
         with patch.dict(sys.modules, {"sentencepiece": spm}):
-            keywords_file = WakeWordSpotter._build_keywords_file(
-                bundle, ["hey jarvis"]
-            )
+            keywords_file = WakeWordSpotter._build_keywords_file(bundle, ["hey jarvis"])
         content = (bundle / "agents_keywords.txt").read_text()
         assert keywords_file.endswith("agents_keywords.txt")
         # uppercase encoding matched the vocab; label must be space-free
@@ -184,3 +182,55 @@ class TestLoadModelArchive:
         bundle = tmp_path / "kws"
         bundle.mkdir()
         assert load_model_archive("wakeword_kws", str(bundle)) == str(bundle)
+
+
+class TestVoiceSignalMessage:
+    def test_a_signal_carries_its_kind_and_its_turn(self):
+        msg = VoiceSignal.convert(VoiceSignal.USER_STARTED, turn_id=4)
+        assert (msg.kind, msg.turn_id) == (VoiceSignal.USER_STARTED, 4)
+        assert (msg.text, msg.complete) == ("", False)
+
+    def test_a_reply_that_stopped_says_what_was_spoken(self):
+        msg = VoiceSignal.convert(
+            VoiceSignal.AGENT_STOPPED, turn_id=4, text="I am on my", complete=False
+        )
+        assert (msg.text, msg.complete) == ("I am on my", False)
+
+    def test_the_kinds_are_those_of_the_message(self):
+        message = VoiceSignal.get_ros_type()
+        kinds = [
+            "USER_STARTED",
+            "USER_STOPPED",
+            "TURN_ENDED",
+            "TURN_CANCELLED",
+            "INTERRUPTED",
+            "AGENT_STARTED",
+            "AGENT_STOPPED",
+        ]
+        values = [getattr(VoiceSignal, kind) for kind in kinds]
+        assert values == [getattr(message, kind) for kind in kinds]
+        assert len(set(values)) == len(kinds) and 0 not in values
+
+    def test_event_conditions_read_the_kind(self):
+        topic = Topic(name="voice", msg_type="VoiceSignal")
+        condition = topic.msg.kind == VoiceSignal.INTERRUPTED
+        assert condition.evaluate({
+            "voice": VoiceSignal.convert(VoiceSignal.INTERRUPTED)
+        })
+        assert not condition.evaluate({
+            "voice": VoiceSignal.convert(VoiceSignal.USER_STARTED)
+        })
+
+    def test_an_action_takes_the_turn_from_the_signal(self):
+        topic = Topic(name="voice", msg_type="VoiceSignal")
+        stopped = []
+
+        def stop(turn_id: int):
+            stopped.append(turn_id)
+            return True, "stopped"
+
+        action = Action(method=stop, kwargs={"turn_id": topic.msg.turn_id})
+        action(
+            topics={"voice": VoiceSignal.convert(VoiceSignal.INTERRUPTED, turn_id=9)}
+        )
+        assert stopped == [9]
