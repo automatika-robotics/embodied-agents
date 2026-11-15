@@ -10,7 +10,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from agents.config import TextToSpeechConfig
-from agents.ros import Topic
+from agents.ros import MutuallyExclusiveCallbackGroup, StreamingString, Topic
 from agents.components.model_component import ModelComponent
 from agents.components.texttospeech import TextToSpeech
 from tests.conftest import mock_component_internals
@@ -135,6 +135,15 @@ class TestTTSPlayback:
         """How many blocks of audio were written to the device."""
         return pyaudio.PyAudio.return_value.open.return_value.write.call_count
 
+    @staticmethod
+    def _receive(speaker, text, turn_id):
+        """A text of a turn arrives on the trigger topic of the speaker."""
+        topic = Topic(name="text", msg_type="StreamingString")
+        callback = topic.msg_type.callback(topic)
+        callback.callback(StreamingString.convert(text, turn_id=turn_id))
+        speaker.trig_callbacks = {"text": callback}
+        speaker._execution_step(topic=topic, msg=callback.msg)
+
     def test_the_device_stays_open_between_replies(self, speaker, pyaudio):
         assert speaker.config.thread_shutdown_timeout is None
         speaker._play(_wav(), speaker._stops)
@@ -188,11 +197,79 @@ class TestTTSPlayback:
 
         mock_model_client.inference.return_value = {"output": answer()}
         speaker._execution_step(text="A long answer.")
+        assert _wait_for(lambda: speaker._stops == 1)
         mock_model_client.inference.return_value = {"output": iter([_wav()])}
         speaker._execution_step(text="Another one.")
         assert _wait_for(lambda: self._played(pyaudio) == 2)
         time.sleep(0.05)
         assert self._played(pyaudio) == 2
+
+    def test_texts_are_spoken_in_the_order_they_arrive(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        audio = {"A long first sentence.": _wav(0.02), "Short.": _wav(0.01)}
+
+        def inference(inference_input):
+            if inference_input["query"] == "A long first sentence.":
+                time.sleep(0.05)  # takes longer to turn into audio
+            return {"output": audio[inference_input["query"]]}
+
+        mock_model_client.inference.side_effect = inference
+        # triggers of the component never run at the same time
+        assert isinstance(speaker.callback_group, MutuallyExclusiveCallbackGroup)
+        first = threading.Thread(
+            target=speaker._execution_step, kwargs={"text": "A long first sentence."}
+        )
+        first.start()
+        time.sleep(0.01)
+        speaker._execution_step(text="Short.")
+        first.join()
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+        stream = pyaudio.PyAudio.return_value.open.return_value
+        frames = [len(call.args[0]) // 4 for call in stream.write.call_args_list]
+        assert frames == [480, 240]
+
+    def test_stopping_drops_the_texts_waiting_to_be_spoken(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        being_made, finish = threading.Event(), threading.Event()
+
+        def inference(_):
+            being_made.set()
+            finish.wait(2)
+            return {"output": _wav()}
+
+        mock_model_client.inference.side_effect = inference
+        for text in ("One.", "Two.", "Three."):
+            speaker._execution_step(text=text)
+        assert being_made.wait(2)
+        speaker.stop_playback.__wrapped__(speaker)
+        finish.set()
+        speaker._execution_step(text="Four.")
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 1
+        spoken = [
+            call.args[0]["query"] for call in mock_model_client.inference.call_args_list
+        ]
+        assert spoken == ["One.", "Four."]
+
+    def test_a_text_of_a_stopped_turn_that_arrives_late_is_not_spoken(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._receive(speaker, "First sentence.", turn_id=7)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        speaker.stop_playback.__wrapped__(speaker)
+        self._receive(speaker, "Second sentence.", turn_id=7)
+        self._receive(speaker, "A new answer.", turn_id=8)
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 2
+        spoken = [
+            call.args[0]["query"] for call in mock_model_client.inference.call_args_list
+        ]
+        assert spoken == ["First sentence.", "A new answer."]
 
     def test_deactivating_releases_the_device(self, speaker, pyaudio):
         speaker._play(_wav(), speaker._stops)

@@ -13,6 +13,7 @@ from ..config import TextToSpeechConfig
 from ..ros import (
     ActionReturnType,
     Audio,
+    MutuallyExclusiveCallbackGroup,
     StreamingString,
     String,
     Topic,
@@ -111,6 +112,8 @@ class TextToSpeech(ModelComponent):
             component_name,
             **kwargs,
         )
+        # Run triggers one at a time to process texts in order
+        self.callback_group = MutuallyExclusiveCallbackGroup()
 
     def custom_on_configure(self):
         # deploy local TTS if enabled
@@ -119,13 +122,19 @@ class TextToSpeech(ModelComponent):
         # Configure component
         super().custom_on_configure()
 
+        # Setup separate thread for turning texts to audio
+        self._texts = queue.Queue()
+        self._synthesis_thread: Optional[threading.Thread] = None
+        self._thread_lock = threading.Lock()
+        self._stops = 0  # times stop playback was called
+        self._turn = 0  # turn of the last text received
+        self._stopped_turn = 0  # turn that was being spoken at the last stop
+
         # If play_on_device is enabled, start a playing stream on a separate thread
         if self.config.play_on_device:
             self._incoming_queue = queue.Queue()
             self._stop_event = threading.Event()
-            self._stops = 0  # times stop playback was called
             self._playback_thread: Optional[threading.Thread] = None
-            self._thread_lock = threading.Lock()
 
             if self.config.stream_to_ip and self.config.stream_to_port:
                 self.get_logger().info(
@@ -139,6 +148,10 @@ class TextToSpeech(ModelComponent):
             self.inference_params["get_bytes"] = True
 
     def custom_on_deactivate(self):
+        # Stop the synthesis thread and drop the texts it has not reached
+        self._stops += 1
+        self._texts.put(None)
+
         if self.config.play_on_device:
             # If play_on_device is enabled, stop the playing stream thread
             self._stop_event.set()
@@ -409,6 +422,8 @@ class TextToSpeech(ModelComponent):
         """
         self.get_logger().info("Stop requested. Dropping the audio made so far.")
         self._stops += 1
+        # Texts of the same turn that arrive are dropped
+        self._stopped_turn = self._turn
         return True, "Playback stopped and pending audio cleared"
 
     @component_action(
@@ -498,32 +513,53 @@ class TextToSpeech(ModelComponent):
         else:
             return None
 
+        # Drop text of a stopped turn
+        turn = getattr(kwargs.get("msg"), "turn_id", 0)
+        if turn and turn == self._stopped_turn:
+            return
+        self._turn = turn
+
         # create inference input
         inference_input = self._create_input(*args, **kwargs)
-        # call model inference
         if not inference_input:
             self.get_logger().warning("Input not received, not calling model inference")
             return
 
-        # Set current number of times stop playback was called
-        stops = self._stops if self.config.play_on_device else 0
+        # Queue the text for audio synthesis
+        self._texts.put((inference_input, self._stops))
+        with self._thread_lock:
+            if self._synthesis_thread is None or not self._synthesis_thread.is_alive():
+                self._synthesis_thread = threading.Thread(
+                    target=self._synthesize_texts, name="TTS-Synthesis", daemon=True
+                )
+                self._synthesis_thread.start()
 
-        # conduct inference
-        result = self._call_inference(inference_input)
-        if result:
-            output = result["output"]
-            # handle streaming local model generator of audio chunks
-            if isinstance(output, Iterator):
-                for chunk in output:
+    def _synthesize_texts(self):
+        """Turn the queued texts into audio, one at a time in the order they arrived."""
+        while True:
+            item = self._texts.get()
+            if item is None:
+                break
+            inference_input, stops = item
+            if stops != self._stops:
+                continue
+
+            # call model inference
+            result = self._call_inference(inference_input)
+            if result:
+                output = result["output"]
+                # handle streaming local model generator of audio chunks
+                if isinstance(output, Iterator):
+                    for chunk in output:
+                        if self.config.play_on_device:
+                            self._play(chunk, stops)
+                        self._publish({"output": chunk})
+                else:
                     if self.config.play_on_device:
-                        self._play(chunk, stops)
-                    self._publish({"output": chunk})
-            else:
-                if self.config.play_on_device:
-                    self._play(output, stops)
+                        self._play(output, stops)
 
-                # publish result
-                self._publish(result)
+                    # publish result
+                    self._publish(result)
 
     def _warmup(self):
         """Warm up and stat check"""

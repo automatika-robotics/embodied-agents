@@ -308,7 +308,6 @@ class StreamingString(SupportedType):
         done: bool = True,
         stamp: Optional[Any] = None,
         turn_id: int = 0,
-        seq: int = 0,
         speaker: str = "",
         language: str = "",
         emotion: str = "",
@@ -318,7 +317,6 @@ class StreamingString(SupportedType):
         Takes a string and streaming info to return a streaming string custom msg
 
         :param turn_id: The user's turn the text belongs to, 0 when there is none
-        :param seq: Position of the text in its stream, counted from 0
         :param speaker: Who spoke, empty when unknown
         :param language: Language code of the text, empty when unknown
         :param emotion: Tone of the speech, empty when unknown
@@ -332,7 +330,6 @@ class StreamingString(SupportedType):
         msg.done = done
         msg.data = output
         msg.turn_id = turn_id
-        msg.seq = seq
         msg.speaker = speaker
         msg.language = language
         msg.emotion = emotion
