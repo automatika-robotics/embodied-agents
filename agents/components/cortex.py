@@ -50,6 +50,7 @@ from ..utils import (
     validate_func_args,
 )
 from ..utils.actions import goal_type_to_json_properties
+from ..utils.local_models import default_local_model
 from ..utils.scratch import CONDITION_FACTORY_SIGNATURE, KINDS, Scratchpad
 from .model_component import ModelComponent
 
@@ -1885,7 +1886,12 @@ class Cortex(ModelComponent, Monitor):
         from ..utils.local_llm import LocalLLM
 
         self.local_model = LocalLLM(
-            model_path=self.config.local_model_path,
+            model_path=self.config.local_model_path
+            or default_local_model(
+                "llm",
+                self.config.device_local_model,
+                logger_name=self.node_name,
+            ),
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
         )

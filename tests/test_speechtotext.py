@@ -76,6 +76,36 @@ class TestSTTConstruction:
             )
 
 
+class TestSTTLocalModel:
+    def _loaded(self, has_gpu=True, **config):
+        """Gives the model a local SpeechToText loads with the given config."""
+        audio = Topic(name="audio", msg_type="Audio")
+        comp = SpeechToText(
+            inputs=[audio],
+            outputs=[Topic(name="text", msg_type="String")],
+            config=SpeechToTextConfig(enable_local_model=True, **config),
+            trigger=audio,
+            component_name="test_stt_local_model",
+        )
+        with (
+            patch("agents.utils.local_stt.LocalSTT"),
+            patch(
+                "agents.utils.local_models._sherpa_onnx_has_gpu", return_value=has_gpu
+            ),
+            patch("agents.components.speechtotext.load_model_repo") as load,
+        ):
+            comp._deploy_local_model()
+        return load.call_args.args[1]
+
+    def test_the_default_model_follows_the_device(self, rclpy_init):
+        on_gpu = self._loaded(device_local_model="cuda")
+        assert self._loaded(device_local_model="cpu") == f"{on_gpu}-int8"
+        assert self._loaded(device_local_model="cuda", has_gpu=False) != on_gpu
+
+    def test_a_model_named_in_the_config_is_kept(self, rclpy_init):
+        assert self._loaded(local_model_path="some/model") == "some/model"
+
+
 class TestSTTCreateInput:
     @pytest.fixture
     def stt(self, rclpy_init, mock_model_client):

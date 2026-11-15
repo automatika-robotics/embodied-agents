@@ -28,6 +28,7 @@ from ..ros import (
     component_action,
 )
 from ..utils import validate_func_args, get_stamp
+from ..utils.local_models import default_local_model
 from ..utils.perception3d import resolve_lift_camera
 from .depth_lift import DepthLiftMixin
 from .llm import LLM
@@ -241,7 +242,12 @@ class MLLM(DepthLiftMixin, LLM):
         from ..utils.local_vlm import LocalVLM
 
         self.local_model = LocalVLM(
-            model_path=self.config.local_model_path,
+            model_path=self.config.local_model_path
+            or default_local_model(
+                "vlm",
+                self.config.device_local_model,
+                logger_name=self.node_name,
+            ),
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
             model_options=self.config.local_model_options,

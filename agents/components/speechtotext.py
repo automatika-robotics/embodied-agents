@@ -16,6 +16,7 @@ from ..utils import (
     load_model_archive,
     load_model_repo,
 )
+from ..utils.local_models import default_local_model
 from .model_component import ModelComponent
 from .component_base import ComponentRunType
 
@@ -218,7 +219,15 @@ class SpeechToText(ModelComponent):
         from ..utils.local_stt import LocalSTT
 
         self.local_model = LocalSTT(
-            model_path=load_model_repo("local_stt", self.config.local_model_path),
+            model_path=load_model_repo(
+                "local_stt",
+                self.config.local_model_path
+                or default_local_model(
+                    "stt",
+                    self.config.device_local_model,
+                    logger_name=self.node_name,
+                ),
+            ),
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
             sample_rate=self.config._sample_rate,

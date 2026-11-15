@@ -120,6 +120,28 @@ class TestLocalTTSModelDetection:
         family, files = detect_model_family(bundle)
         assert family == "kokoro"
         assert files["data_dir"].endswith("espeak-ng-data")
+        assert "lexicon" not in files
+
+    def test_multilingual_kokoro_is_read_with_the_american_lexicon(self, tmp_path):
+        from agents.utils.local_tts import detect_model_family
+
+        bundle = self._make_bundle(
+            tmp_path,
+            [
+                "model.onnx",
+                "voices.bin",
+                "tokens.txt",
+                "espeak-ng-data/",
+                "dict/",
+                "lexicon-gb-en.txt",
+                "lexicon-us-en.txt",
+                "lexicon-zh.txt",
+            ],
+        )
+        family, files = detect_model_family(bundle)
+        assert family == "kokoro"
+        assert files["lexicon"].endswith("lexicon-us-en.txt")
+        assert files["dict_dir"].endswith("dict")
 
     def test_kitten_needs_name_hint(self, tmp_path):
         from agents.utils.local_tts import detect_model_family
@@ -133,9 +155,7 @@ class TestLocalTTSModelDetection:
     def test_model_type_override(self, tmp_path):
         from agents.utils.local_tts import detect_model_family
 
-        bundle = self._make_bundle(
-            tmp_path, ["model.onnx", "voices.bin", "tokens.txt"]
-        )
+        bundle = self._make_bundle(tmp_path, ["model.onnx", "voices.bin", "tokens.txt"])
         family, _ = detect_model_family(bundle, model_type="kitten")
         assert family == "kitten"
 

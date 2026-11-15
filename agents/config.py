@@ -102,7 +102,7 @@ class LLMConfig(ModelComponentConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a GGUF model (default: ``Qwen/Qwen3-0.6B-GGUF``), or a local path to a ``.gguf`` file. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a GGUF model, or a local path to a ``.gguf`` file. When not set, the default model for the device is loaded (``Qwen/Qwen3-0.6B-GGUF``). This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param local_model_options: Additional options for the local model, validated at load time against the ``llama_cpp.Llama`` signature (e.g. ``n_ctx``, ``n_batch``, ``flash_attn``, ``chat_format``). Reserved keys: ``filename`` selects the GGUF file when a repository ships several quantizations (e.g. ``"*q4_k_m*.gguf"``); for VLM components ``model_type`` additionally forces the VLM family (moondream, qwen_vl, minicpm, llava, llava16, nanollava) instead of detecting it from the model name. An unknown key raises an error listing the valid keys. Only effective when ``enable_local_model`` is True. Default is ``{}``.
     :type local_model_options: Dict
@@ -147,7 +147,7 @@ class LLMConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda"])
     )
     ncpu_local_model: int = field(default=1)
-    local_model_path: Optional[str] = field(default="Qwen/Qwen3-0.6B-GGUF")
+    local_model_path: Optional[str] = field(default=None)
     local_model_options: Dict = field(default=Factory(dict))
     _system_prompt: Optional[str] = field(default=None, alias="_system_prompt")
     _component_prompt: Optional[Union[str, Path]] = field(
@@ -284,7 +284,7 @@ class CortexConfig(LLMConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores for the local model (default: 1).
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a GGUF model (default: ``Qwen/Qwen3-0.6B-GGUF``), or a local path to a ``.gguf`` file.
+    :param local_model_path: HuggingFace repository ID for a GGUF model, or a local path to a ``.gguf`` file. When not set, the default model for the device is loaded (``Qwen/Qwen3-0.6B-GGUF``).
     :type local_model_path: Optional[str]
 
     Example of usage:
@@ -384,7 +384,7 @@ class MLLMConfig(LLMConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a GGUF VLM model (default: ``ggml-org/Qwen3-VL-2B-Instruct-GGUF``), a local directory with the GGUF and mmproj files, or a local path to a ``.gguf`` file. The VLM family (qwen_vl, gemma, moondream, minicpm, llava, llava16, nanollava) is detected from the model name. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a GGUF VLM model, a local directory with the GGUF and mmproj files, or a local path to a ``.gguf`` file. When not set, the default model for the device is loaded (``ggml-org/Qwen3-VL-2B-Instruct-GGUF``). The VLM family (qwen_vl, gemma, moondream, minicpm, llava, llava16, nanollava) is detected from the model name. This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param detections_frame: Frame that 3D detections are published in, usually the frame the consumer plans in, e.g. "base_link". Boxes are axis aligned in this frame and it is chosen before they are measured, so it cannot be changed after the fact. Required when a Detections3D output topic is given. Only meaningful with the "grounding" or "affordance" task.
     :type detections_frame: str
@@ -425,9 +425,6 @@ class MLLMConfig(LLMConfig):
                 "grounding",
             ])
         ),
-    )
-    local_model_path: Optional[str] = field(
-        default="ggml-org/Qwen3-VL-2B-Instruct-GGUF"
     )
     # NOTE: 3D lift fields, kept identical to VisionConfig
     detections_frame: str = field(default="")
@@ -858,8 +855,8 @@ class VisionConfig(ModelComponentConfig):
        :type device_local_classifier: str
        :param ncpu_local_classifier: Number of CPU cores to allocate to the local classifier when using CPU (default: 1). This parameter is only effective when enable_local_classifier is set to True.
        :type ncpu_local_classifier: int
-       :param local_classifier_model_path: Path or URL to the ONNX model used by the local classifier (default: DEIM, Huang et al. CVPR 2025). Other models based on [DEIM](https://github.com/ShihuaHuang95/DEIM?tab=readme-ov-file#deim-d-fine) can be checked [here](https://github.com/automatika-robotics/embodied-agents/releases/tag/0.3.3). A URL may end with ``#sha256=<hex>`` to verify the download, as the default does. This parameter is only effective when enable_local_classifier is set to True.
-       :type local_classifier_model_path: str
+       :param local_classifier_model_path: Path or URL to the ONNX model used by the local classifier. When not set, the default model for the device is loaded (DEIM, Huang et al. CVPR 2025). Other models based on [DEIM](https://github.com/ShihuaHuang95/DEIM?tab=readme-ov-file#deim-d-fine) can be checked [here](https://github.com/automatika-robotics/embodied-agents/releases/tag/0.3.3). A URL may end with ``#sha256=<hex>`` to verify the download, as the default does. This parameter is only effective when enable_local_classifier is set to True.
+       :type local_classifier_model_path: Optional[str]
        :param detections_frame: Frame that 3D detections are published in, usually the frame the consumer plans in, e.g. "base_link". Boxes are axis aligned in this frame and it is chosen before they are measured, so it cannot be changed after the fact. Required when a Detections3D output topic is given.
        :type detections_frame: str
        :param static_camera_tf: Whether the transform from the camera to `detections_frame` is fixed, which it is for a camera bolted to the robot. Set False for a camera that moves with a moving joint, so the transform keeps being looked up. Default is True.
@@ -895,9 +892,7 @@ class VisionConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda", "tensorrt"])
     )
     ncpu_local_classifier: int = field(default=1)
-    local_classifier_model_path: str = field(
-        default="https://github.com/automatika-robotics/embodied-agents/releases/download/0.3.3/deim_dfine_hgnetv2_n_coco_160e.onnx#sha256=d9e5a4aecfc923faeaaab96262444a489b635310fb397f1de8ac9f743cdcde68"
-    )
+    local_classifier_model_path: Optional[str] = field(default=None)
     # NOTE: 3D lift fields, kept identical to MLLMConfig
     detections_frame: str = field(default="")
     static_camera_tf: bool = field(default=True)
@@ -941,13 +936,13 @@ class TextToSpeechConfig(ModelComponentConfig):
 
     This class defines the configuration options for a Text-To-Speech component.
 
-    :param enable_local_model: Whether to enable a local TTS model via ``sherpa-onnx`` (Kyutai's Pocket TTS by default), allowing the component to run without a remote model client. Requires the ``sherpa-onnx`` pip package. Default is False.
+    :param enable_local_model: Whether to enable a local TTS model via ``sherpa-onnx`` (Kokoro on a GPU and Kyutai's Pocket TTS on the CPU by default), allowing the component to run without a remote model client. Requires the ``sherpa-onnx`` pip package. Default is False.
     :type enable_local_model: bool
     :param device_local_model: Device to run the local model on, either "cpu" or "cuda" (default: "cuda"). This parameter is only effective when ``enable_local_model`` is True.
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible TTS model (default: ``csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26``, Kyutai's Pocket TTS), or a path to a local directory containing an already-downloaded bundle. For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible TTS model, or a path to a local directory containing an already-downloaded bundle. When not set, the default model for the device is loaded: Kokoro on a GPU (``csukuangfj/kokoro-multi-lang-v1_0``) and Kyutai's Pocket TTS on the CPU (``csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26``). For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param speaker_id: Voice index used by multi-voice local models (e.g. Kokoro ships several voices; single-voice models ignore it). Only effective when ``enable_local_model`` is True. Default is 0.
     :type speaker_id: int
@@ -991,9 +986,7 @@ class TextToSpeechConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda"])
     )
     ncpu_local_model: int = field(default=1)
-    local_model_path: Optional[str] = field(
-        default="csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26"
-    )
+    local_model_path: Optional[str] = field(default=None)
     speaker_id: int = field(default=0, validator=base_validators.gt(-1))
     local_model_options: Dict = field(default=Factory(dict))
     play_on_device: bool = field(default=False)
@@ -1054,7 +1047,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible STT model (default: ``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8``, NVIDIA Parakeet TDT), or a path to a local directory containing an already downloaded model. For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible STT model, or a path to a local directory containing an already downloaded model. When not set, the default model for the device is loaded: NVIDIA Parakeet TDT 0.6B v2, in full precision on a GPU (``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2``) and 8-bit on the CPU (``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8``). For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param local_model_options: Additional options for the local model, validated at load time against the detected sherpa-onnx model family's loader signature (e.g. ``decoding_method``, ``hotwords_file``, ``hotwords_score`` for transducers; ``task`` for whisper; ``use_itn`` for sense_voice). An unknown key raises an error listing the valid keys for the detected family. The reserved key ``model_type`` forces the model family instead of detecting it from the bundle contents. Only effective when ``enable_local_model`` is True. Default is ``{}``.
     :type local_model_options: Dict
@@ -1204,9 +1197,7 @@ class SpeechToTextConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda"])
     )
     ncpu_local_model: int = field(default=1)
-    local_model_path: Optional[str] = field(
-        default="csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
-    )
+    local_model_path: Optional[str] = field(default=None)
     local_model_options: Dict = field(default=Factory(dict))
     initial_prompt: Optional[str] = field(default=None)
     language: Optional[str] = field(

@@ -83,7 +83,8 @@ _MODEL_FAMILIES: Dict[str, Dict[str, Dict[str, List[str]]]] = {
         "optional": {
             "data_dir": ["espeak-ng-data"],
             "dict_dir": ["dict"],
-            "lexicon": ["lexicon*.txt"],
+            # NOTE: A multilingual bundle ships a lexicon per language
+            "lexicon": ["lexicon-us-en.txt", "lexicon*.txt"],
         },
     },
     "vits": {

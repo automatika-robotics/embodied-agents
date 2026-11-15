@@ -221,8 +221,11 @@ class TestTTSConfig:
         assert c.stream is False
 
     def test_local_model_defaults(self):
+        from agents.utils.local_models import default_local_model
+
         c = TextToSpeechConfig()
-        assert "pocket-tts" in c.local_model_path
+        assert c.local_model_path is None
+        assert "pocket-tts" in default_local_model("tts", "cpu", "test")
         assert c.speaker_id == 0
         assert c.local_model_options == {}
 
@@ -361,8 +364,14 @@ class TestVLMLocalModelDefaults:
     def test_default_is_qwen3_vl(self):
         from agents.config import MLLMConfig
 
+        from agents.utils.local_models import default_local_model
+
         c = MLLMConfig()
-        assert c.local_model_path == "ggml-org/Qwen3-VL-2B-Instruct-GGUF"
+        assert c.local_model_path is None
+        assert (
+            default_local_model("vlm", c.device_local_model, "test")
+            == "ggml-org/Qwen3-VL-2B-Instruct-GGUF"
+        )
         assert c.local_model_options == {}
 
 

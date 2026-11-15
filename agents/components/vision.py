@@ -32,6 +32,7 @@ from ..utils import (
     draw_detection_bounding_boxes,
     get_stamp,
 )
+from ..utils.local_models import default_local_model
 from ..utils.perception3d import resolve_lift_camera
 from .depth_lift import DepthLiftMixin
 from .model_component import ModelComponent
@@ -335,7 +336,13 @@ class Vision(DepthLiftMixin, ModelComponent):
 
         self.local_model = LocalVisionModel(
             model_path=load_model(
-                "local_classifier", self.config.local_classifier_model_path
+                "local_classifier",
+                self.config.local_classifier_model_path
+                or default_local_model(
+                    "classifier",
+                    self.config.device_local_classifier,
+                    logger_name=self.node_name,
+                ),
             ),
             ncpu=self.config.ncpu_local_classifier,
             device=self.config.device_local_classifier,

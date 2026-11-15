@@ -34,6 +34,7 @@ from ..utils import (
     validate_func_args,
     strip_think_tokens,
 )
+from ..utils.local_models import default_local_model
 from .model_component import ModelComponent
 from .component_base import ComponentRunType
 
@@ -297,7 +298,12 @@ class LLM(ModelComponent):
         from ..utils.local_llm import LocalLLM
 
         self.local_model = LocalLLM(
-            model_path=self.config.local_model_path,
+            model_path=self.config.local_model_path
+            or default_local_model(
+                "llm",
+                self.config.device_local_model,
+                logger_name=self.node_name,
+            ),
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
             model_options=self.config.local_model_options,

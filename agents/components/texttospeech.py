@@ -19,6 +19,7 @@ from ..ros import (
     component_action,
 )
 from ..utils import load_model_repo, validate_func_args
+from ..utils.local_models import default_local_model
 from .component_base import ComponentRunType
 from .model_component import ModelComponent
 
@@ -151,7 +152,15 @@ class TextToSpeech(ModelComponent):
         from ..utils.local_tts import LocalTTS
 
         self.local_model = LocalTTS(
-            model_path=load_model_repo("local_tts", self.config.local_model_path),
+            model_path=load_model_repo(
+                "local_tts",
+                self.config.local_model_path
+                or default_local_model(
+                    "tts",
+                    self.config.device_local_model,
+                    logger_name=self.node_name,
+                ),
+            ),
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
             speaker_id=self.config.speaker_id,

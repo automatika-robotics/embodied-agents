@@ -195,10 +195,10 @@ Each component type uses a runtime optimized for edge deployment:
 | Component | Backend | Package | Default Model |
 |-----------|---------|---------|---------------|
 | LLM | llama.cpp | `llama-cpp-python` | Qwen3-0.6B (GGUF) |
-| MLLM/VLM | llama.cpp + MoondreamChatHandler | `llama-cpp-python` | Moondream2 (GGUF) |
+| MLLM/VLM | llama.cpp | `llama-cpp-python` | Qwen3-VL-2B (GGUF) |
 | Vision | ONNX Runtime | `onnxruntime` | DEIM (CVPR 2025) |
-| SpeechToText | sherpa-onnx (Whisper) | `sherpa-onnx` | Whisper tiny.en |
-| TextToSpeech | sherpa-onnx (Kokoro) | `sherpa-onnx` | Kokoro English |
+| SpeechToText | sherpa-onnx | `sherpa-onnx` | Parakeet TDT 0.6B v2, full precision on a GPU and 8-bit on the CPU |
+| TextToSpeech | sherpa-onnx | `sherpa-onnx` | Kokoro on a GPU and Pocket TTS on the CPU |
 
 These backends require no PyTorch, no Transformers, and no heavy ML frameworks -- they are designed for robots and edge devices including NVIDIA Jetson.
 
@@ -222,5 +222,7 @@ config = LLMConfig(
     local_model_path="bartowski/Llama-3.2-1B-Instruct-GGUF",  # any GGUF model
 )
 ```
+
+When `local_model_path` is not set, the component loads the default model for the device it runs on (`device_local_model`). The defaults are kept in one table, `DEFAULT_LOCAL_MODELS` in `agents/utils/local_models.py`. If a model's runtime cannot use the device asked for, the default for the CPU is loaded.
 
 For available STT and TTS models, see the [sherpa-onnx pretrained models catalog](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html).
