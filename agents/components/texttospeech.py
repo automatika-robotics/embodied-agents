@@ -147,6 +147,18 @@ class TextToSpeech(ModelComponent):
         if isinstance(self.model_client, (RoboMLWSClient, RoboMLRESPClient)):
             self.inference_params["get_bytes"] = True
 
+    def custom_on_activate(self):
+        # Empty the queues if last deactivation left anything in them
+        queues = [self._texts]
+        if self.config.play_on_device:
+            queues.append(self._incoming_queue)
+        for items in queues:
+            with items.mutex:
+                items.queue.clear()
+
+        # Activate component
+        super().custom_on_activate()
+
     def custom_on_deactivate(self):
         # Stop the synthesis thread and drop the texts it has not reached
         self._stops += 1

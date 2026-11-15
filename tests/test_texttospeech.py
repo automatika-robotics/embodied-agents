@@ -144,6 +144,14 @@ class TestTTSPlayback:
         speaker.trig_callbacks = {"text": callback}
         speaker._execution_step(topic=topic, msg=callback.msg)
 
+    @staticmethod
+    def _restart(speaker):
+        """The speaker is deactivated and activated again."""
+        with patch.object(ModelComponent, "custom_on_deactivate"):
+            speaker.custom_on_deactivate()
+        with patch.object(ModelComponent, "custom_on_activate"):
+            speaker.custom_on_activate()
+
     def test_the_device_stays_open_between_replies(self, speaker, pyaudio):
         assert speaker.config.thread_shutdown_timeout is None
         speaker._play(_wav(), speaker._stops)
@@ -278,6 +286,35 @@ class TestTTSPlayback:
             speaker.custom_on_deactivate()
         assert _wait_for(lambda: not speaker._playback_thread.is_alive())
         pyaudio.PyAudio.return_value.terminate.assert_called_once()
+
+    def test_a_text_is_spoken_after_a_restart_before_any_text(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._restart(speaker)
+        speaker._execution_step(text="Hello.")
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+
+    def test_a_text_is_spoken_after_a_restart_in_the_middle_of_a_reply(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        being_made, finish = threading.Event(), threading.Event()
+
+        def inference(inference_input):
+            if inference_input["query"] == "Before the restart.":
+                being_made.set()
+                finish.wait(2)
+            return {"output": _wav()}
+
+        mock_model_client.inference.side_effect = inference
+        speaker._execution_step(text="Before the restart.")
+        assert being_made.wait(2)
+        self._restart(speaker)
+        speaker._execution_step(text="After the restart.")
+        finish.set()
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 1
 
 
 class TestLocalTTSModelDetection:
