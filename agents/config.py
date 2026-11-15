@@ -960,8 +960,8 @@ class TextToSpeechConfig(ModelComponentConfig):
     :type buffer_size: int
     :param block_size: Size of the audio block to be read for playing audio on device. Only effective if play_on_device is True (default: 4096).
     :type block_size: int
-    :param thread_shutdown_timeout: Timeout to shutdown a playback thread, if data is not received for more than a certain number of seconds. Only effective if play_on_device is True (default: 5 seconds).
-    :type thread_shutdown_timeout: int
+    :param thread_shutdown_timeout: Seconds without audio after which the playback thread is shut down and the audio device is released. When not set, both are kept for as long as the component is active, so that a reply does not wait for the device to be opened. Only effective if play_on_device is True (default: None).
+    :type thread_shutdown_timeout: Optional[int]
     :param stream: Stream output audio in chunks. With a WebSocketClient, chunks are streamed by the server; with a local model, audio chunks are yielded as the model synthesizes them (all sherpa-onnx families support this). Useful for playing audio while long text is still being synthesized. (default: True).
     :type stream: bool
 
@@ -995,7 +995,7 @@ class TextToSpeechConfig(ModelComponentConfig):
     stream_to_port: Optional[int] = field(default=None)
     buffer_size: int = field(default=20)
     block_size: int = field(default=4096)
-    thread_shutdown_timeout: int = field(default=5)
+    thread_shutdown_timeout: Optional[int] = field(default=None)
     stream: bool = field(default=True)
     _get_bytes: bool = field(default=False, alias="_get_bytes")
 

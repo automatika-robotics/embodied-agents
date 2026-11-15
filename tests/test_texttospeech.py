@@ -1,10 +1,17 @@
 """Tests for TextToSpeech component — requires rclpy."""
 
+import io
+import sys
+import threading
+import time
+import wave
+
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from agents.config import TextToSpeechConfig
 from agents.ros import Topic
+from agents.components.model_component import ModelComponent
 from agents.components.texttospeech import TextToSpeech
 from tests.conftest import mock_component_internals
 
@@ -74,6 +81,126 @@ class TestTTSCreateInput:
         result = tts._create_input(text="Direct text")
         assert result is not None
         assert result["query"] == "Direct text"
+
+
+def _wav(seconds=0.01, rate=24000):
+    """A short silent WAV, as a model gives for a reply."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(rate)
+        file.writeframes(bytes(2 * int(seconds * rate)))
+    return buffer.getvalue()
+
+
+def _wait_for(condition, timeout=2.0):
+    """Wait for something a playback thread does."""
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return condition()
+
+
+class TestTTSPlayback:
+    """Playing on a device, with the audio library replaced by a fake."""
+
+    @pytest.fixture
+    def pyaudio(self):
+        pytest.importorskip("soundfile")
+        fake = MagicMock()
+        with patch.dict(sys.modules, {"pyaudio": fake}):
+            yield fake
+
+    @pytest.fixture
+    def speaker(self, rclpy_init, mock_model_client, pyaudio):
+        text = Topic(name="text", msg_type="String")
+        comp = TextToSpeech(
+            inputs=[text],
+            outputs=[Topic(name="audio", msg_type="Audio")],
+            model_client=mock_model_client,
+            config=TextToSpeechConfig(play_on_device=True),
+            trigger=text,
+            component_name="test_tts_playback",
+        )
+        mock_component_internals(comp)
+        with patch.object(ModelComponent, "custom_on_configure"):
+            comp.custom_on_configure()
+        yield comp
+        with patch.object(ModelComponent, "custom_on_deactivate"):
+            comp.custom_on_deactivate()
+
+    @staticmethod
+    def _played(pyaudio):
+        """How many blocks of audio were written to the device."""
+        return pyaudio.PyAudio.return_value.open.return_value.write.call_count
+
+    def test_the_device_stays_open_between_replies(self, speaker, pyaudio):
+        assert speaker.config.thread_shutdown_timeout is None
+        speaker._play(_wav(), speaker._stops)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        time.sleep(0.05)
+        speaker._play(_wav(), speaker._stops)
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+        assert speaker._playback_thread.is_alive()
+        assert pyaudio.PyAudio.call_count == 1
+        assert pyaudio.PyAudio.return_value.open.call_count == 1
+
+    def test_the_device_is_released_after_the_time_set_without_audio(
+        self, speaker, pyaudio
+    ):
+        speaker.config.thread_shutdown_timeout = 0.05
+        speaker._play(_wav(), speaker._stops)
+        assert _wait_for(lambda: not speaker._playback_thread.is_alive())
+        pyaudio.PyAudio.return_value.terminate.assert_called_once()
+        speaker._play(_wav(), speaker._stops)
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+        assert pyaudio.PyAudio.call_count == 2
+
+    def test_stopping_drops_the_audio_made_so_far_and_keeps_the_device(
+        self, speaker, pyaudio
+    ):
+        device_is_free = threading.Event()
+        stream = pyaudio.PyAudio.return_value.open.return_value
+        stream.write.side_effect = lambda _: device_is_free.wait(2)
+        speaker._play(_wav(seconds=1.0), speaker._stops)  # several blocks
+        speaker._play(_wav(), speaker._stops)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        # returns while the device is still busy with the first block
+        assert speaker.stop_playback.__wrapped__(speaker)[0]
+        device_is_free.set()
+        speaker._play(_wav(), speaker._stops)
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 2
+        assert speaker._playback_thread.is_alive()
+        assert pyaudio.PyAudio.return_value.open.call_count == 1
+        pyaudio.PyAudio.return_value.terminate.assert_not_called()
+
+    def test_audio_still_being_made_for_a_stopped_text_is_not_played(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        def answer():
+            yield _wav()
+            assert _wait_for(lambda: self._played(pyaudio) == 1)
+            speaker.stop_playback.__wrapped__(speaker)
+            yield _wav()
+
+        mock_model_client.inference.return_value = {"output": answer()}
+        speaker._execution_step(text="A long answer.")
+        mock_model_client.inference.return_value = {"output": iter([_wav()])}
+        speaker._execution_step(text="Another one.")
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 2
+
+    def test_deactivating_releases_the_device(self, speaker, pyaudio):
+        speaker._play(_wav(), speaker._stops)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        with patch.object(ModelComponent, "custom_on_deactivate"):
+            speaker.custom_on_deactivate()
+        assert _wait_for(lambda: not speaker._playback_thread.is_alive())
+        pyaudio.PyAudio.return_value.terminate.assert_called_once()
 
 
 class TestLocalTTSModelDetection:

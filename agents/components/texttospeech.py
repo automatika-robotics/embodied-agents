@@ -123,6 +123,7 @@ class TextToSpeech(ModelComponent):
         if self.config.play_on_device:
             self._incoming_queue = queue.Queue()
             self._stop_event = threading.Event()
+            self._stops = 0  # times stop playback was called
             self._playback_thread: Optional[threading.Thread] = None
             self._thread_lock = threading.Lock()
 
@@ -141,6 +142,7 @@ class TextToSpeech(ModelComponent):
         if self.config.play_on_device:
             # If play_on_device is enabled, stop the playing stream thread
             self._stop_event.set()
+            self._incoming_queue.put(None)
 
         # Deactivate component
         super().custom_on_deactivate()
@@ -198,10 +200,10 @@ class TextToSpeech(ModelComponent):
             while not self._stop_event.is_set():
                 try:
                     # Wait for a new chunk with a timeout.
-                    chunk = self._incoming_queue.get(
+                    item = self._incoming_queue.get(
                         timeout=self.config.thread_shutdown_timeout
                     )
-                    if chunk is None:
+                    if item is None:
                         break
                 except queue.Empty:
                     self.get_logger().debug(
@@ -209,6 +211,11 @@ class TextToSpeech(ModelComponent):
                         "Gracefully shutting down UDP streaming thread."
                     )
                     break
+
+                chunk, stops = item
+                # skip chunks if new stop playback was called
+                if stops != self._stops:
+                    continue
 
                 # change str to bytes if output is str
                 output_bytes = self.__get_audio_bytes(chunk)
@@ -222,7 +229,7 @@ class TextToSpeech(ModelComponent):
                             self.config.block_size, dtype="float32", always_2d=True
                         )
                         for block in blocks:
-                            if self._stop_event.is_set():
+                            if self._stop_event.is_set() or stops != self._stops:
                                 break
                             # Convert to raw bytes (float32 LE)
                             byte_block = block.tobytes()
@@ -262,10 +269,10 @@ class TextToSpeech(ModelComponent):
         try:
             while not self._stop_event.is_set():
                 try:
-                    chunk = self._incoming_queue.get(
+                    item = self._incoming_queue.get(
                         timeout=self.config.thread_shutdown_timeout
                     )
-                    if chunk is None:
+                    if item is None:
                         break
                 except queue.Empty:
                     self.get_logger().debug(
@@ -274,17 +281,22 @@ class TextToSpeech(ModelComponent):
                     )
                     break
 
+                chunk, stops = item
+                # skip chunks if new stop playback was called
+                if stops != self._stops:
+                    continue
+
                 output_bytes = self.__get_audio_bytes(chunk)
                 try:
                     stream, fmt = self.__play_chunk(
-                        output_bytes, audio_interface, stream, fmt
+                        output_bytes, audio_interface, stream, fmt, stops
                     )
                 except Exception as e:
                     self.get_logger().error(f"Error processing audio chunk: {e}")
         finally:
             self.__cleanup_audio(stream, audio_interface)
 
-    def __play_chunk(self, audio_bytes, audio_interface, stream, fmt):
+    def __play_chunk(self, audio_bytes, audio_interface, stream, fmt, stops):
         """Decode an audio chunk and write it to the PyAudio stream.
 
         Opens or recreates the stream if the audio format changed.
@@ -293,6 +305,7 @@ class TextToSpeech(ModelComponent):
         :param audio_interface: PyAudio instance
         :param stream: Current PyAudio stream or None
         :param fmt: Tuple of (sample_rate, channels) of the current stream
+        :param stops: Times playback had been stopped when the audio was made
         :returns: Tuple of (stream, fmt) for reuse by the caller
         """
         import pyaudio
@@ -317,7 +330,7 @@ class TextToSpeech(ModelComponent):
             for block in f.blocks(
                 self.config.block_size, dtype="float32", always_2d=True
             ):
-                if self._stop_event.is_set():
+                if self._stop_event.is_set() or stops != self._stops:
                     break
                 stream.write(block.tobytes())
 
@@ -338,11 +351,15 @@ class TextToSpeech(ModelComponent):
             except Exception:
                 pass
 
-    def _play(self, audio_chunk: Union[bytes, str]):
+    def _play(self, audio_chunk: Union[bytes, str], stops: int):
         """
         Adds a chunk of audio data to the playback queue. If the playback thread is not running, it will be started automatically.
+
+        :param audio_chunk: Audio to play
+        :param stops: Times playback had been stopped when the text of the audio
+            arrived. The audio is dropped if playback was stopped since
         """
-        self._incoming_queue.put(audio_chunk)
+        self._incoming_queue.put((audio_chunk, stops))
 
         # If the playback thread doesn't exist or isn't alive, start it.
         with self._thread_lock:
@@ -384,26 +401,14 @@ class TextToSpeech(ModelComponent):
             },
         }
     )
-    def stop_playback(self, wait_for_thread: bool = True) -> ActionReturnType:
+    def stop_playback(self) -> ActionReturnType:
         """
-        Stops the playback thread and clears any pending audio.
+        Stops the audio being played and drops the audio waiting to be played,
+        including what is still being made for a text that already arrived.
         Can be used to interrupt the audio playback through an event.
         """
-        self.get_logger().info("Stop requested. Signaling thread and clearing queue.")
-        self._stop_event.set()
-
-        # Clear the queue to ensure the thread doesn't process more items
-        with self._incoming_queue.mutex:
-            self._incoming_queue.queue.clear()
-
-        # Add a sentinel value to unblock a waiting queue.get()
-        self._incoming_queue.put(None)
-
-        if wait_for_thread and self._playback_thread:
-            self.get_logger().debug("Waiting for playback thread to terminate...")
-            self._playback_thread.join()
-            self.get_logger().debug("Thread terminated.")
-
+        self.get_logger().info("Stop requested. Dropping the audio made so far.")
+        self._stops += 1
         return True, "Playback stopped and pending audio cleared"
 
     @component_action(
@@ -452,7 +457,7 @@ class TextToSpeech(ModelComponent):
         try:
             tokens = self.resp_queue.get(block=True)
             if self.config.play_on_device:
-                self._play(tokens)
+                self._play(tokens, self._stops)
             self._publish({"output": tokens})
         except Exception as e:
             self.get_logger().error(str(e))
@@ -500,6 +505,9 @@ class TextToSpeech(ModelComponent):
             self.get_logger().warning("Input not received, not calling model inference")
             return
 
+        # Set current number of times stop playback was called
+        stops = self._stops if self.config.play_on_device else 0
+
         # conduct inference
         result = self._call_inference(inference_input)
         if result:
@@ -508,11 +516,11 @@ class TextToSpeech(ModelComponent):
             if isinstance(output, Iterator):
                 for chunk in output:
                     if self.config.play_on_device:
-                        self._play(chunk)
+                        self._play(chunk, stops)
                     self._publish({"output": chunk})
             else:
                 if self.config.play_on_device:
-                    self._play(output)
+                    self._play(output, stops)
 
                 # publish result
                 self._publish(result)
