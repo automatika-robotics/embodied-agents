@@ -156,6 +156,11 @@ class TestTTSPlayback:
         ]
 
     @staticmethod
+    def _spoken(speaker):
+        """The text on the last voice signal the speaker sent."""
+        return speaker.create_publisher.return_value.publish.call_args.args[0].text
+
+    @staticmethod
     def _receive(speaker, text, turn_id, **streaming):
         """A text of a turn arrives on the trigger topic of the speaker."""
         topic = Topic(name="text", msg_type="StreamingString")
@@ -385,6 +390,43 @@ class TestTTSPlayback:
             speaker.custom_on_deactivate()
         assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 7, False)
         speaker.destroy_publisher.assert_called_once()
+
+    def test_a_reply_spoken_to_its_end_signals_its_whole_text(
+        self, speaker, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        for text in ("One.", " Two.", " Three."):
+            self._receive(speaker, text, turn_id=7, stream=True, done=False)
+        self._receive(speaker, "", turn_id=7, stream=True, done=True)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+        assert self._spoken(speaker) == "One. Two. Three."
+
+    def test_a_stopped_reply_signals_the_part_that_was_spoken(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        device_is_free = threading.Event()
+
+        def write(_):
+            # The device stays busy with the audio of the second text
+            if self._played(pyaudio) == 2:
+                device_is_free.wait(2)
+
+        pyaudio.PyAudio.return_value.open.return_value.write.side_effect = write
+        for text in ("One.", " Two.", " Three."):
+            self._receive(speaker, text, turn_id=7, stream=True, done=False)
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+        speaker.stop_playback.__wrapped__(speaker)
+        device_is_free.set()
+        assert self._spoken(speaker) == "One. Two."
+
+    def test_a_text_spoken_in_several_pieces_of_audio_is_signalled_once(
+        self, speaker, mock_model_client
+    ):
+        mock_model_client.inference.return_value = {"output": iter([_wav(), _wav()])}
+        self._receive(speaker, "Hello.", turn_id=7)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+        assert self._spoken(speaker) == "Hello."
 
     def test_audio_streamed_from_a_websocket_server_gets_no_signals(self, speaker):
         speaker.model_client = MagicMock(spec=RoboMLWSClient)

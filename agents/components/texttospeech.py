@@ -134,6 +134,7 @@ class TextToSpeech(ModelComponent):
 
         self._signals = None  # publisher of voice signals
         self._reply_turn: Optional[int] = None  # turn of the reply being spoken
+        self._reply_text = ""  # the part of that reply spoken so far
         self._reply_lock = threading.Lock()
 
         # If play_on_device is enabled, start a playing stream on a separate thread
@@ -229,18 +230,20 @@ class TextToSpeech(ModelComponent):
         else:
             return chunk
 
-    def _signal(self, kind: int, turn: int, complete: bool = False):
+    def _signal(self, kind: int, turn: int, complete: bool = False, text: str = ""):
         """Publish a voice signal, called with the reply lock held.
 
         :param kind: Kind of signal, one of the kinds of VoiceSignal
         :param turn: The user's turn the reply belongs to
         :param complete: For AGENT_STOPPED, whether the reply was spoken to its end
+        :param text: For AGENT_STOPPED, the part of the reply that was spoken
         """
         if self._signals:
             self._signals.publish(
                 VoiceSignal.convert(
                     kind,
                     turn_id=turn,
+                    text=text,
                     complete=complete,
                     stamp=self.get_clock().now().to_msg(),
                 )
@@ -253,7 +256,12 @@ class TextToSpeech(ModelComponent):
         """
         with self._reply_lock:
             if self._reply_turn is not None:
-                self._signal(VoiceSignal.AGENT_STOPPED, self._reply_turn, complete)
+                self._signal(
+                    VoiceSignal.AGENT_STOPPED,
+                    self._reply_turn,
+                    complete,
+                    self._reply_text,
+                )
                 self._reply_turn = None
 
     def _stream_audio_udp(self):
@@ -286,7 +294,7 @@ class TextToSpeech(ModelComponent):
                     )
                     break
 
-                chunk, stops, _ = item
+                chunk, stops, *_ = item
                 # skip chunks if new stop playback was called
                 if stops != self._stops:
                     continue
@@ -355,7 +363,7 @@ class TextToSpeech(ModelComponent):
                     )
                     break
 
-                chunk, stops, turn = item
+                chunk, stops, turn, text = item
                 # skip chunks if new stop playback was called
                 if stops != self._stops:
                     continue
@@ -368,14 +376,16 @@ class TextToSpeech(ModelComponent):
                 output_bytes = self.__get_audio_bytes(chunk)
                 try:
                     stream, fmt = self.__play_chunk(
-                        output_bytes, audio_interface, stream, fmt, stops, turn
+                        output_bytes, audio_interface, stream, fmt, stops, turn, text
                     )
                 except Exception as e:
                     self.get_logger().error(f"Error processing audio chunk: {e}")
         finally:
             self.__cleanup_audio(stream, audio_interface)
 
-    def __play_chunk(self, audio_bytes, audio_interface, stream, fmt, stops, turn):
+    def __play_chunk(
+        self, audio_bytes, audio_interface, stream, fmt, stops, turn, text
+    ):
         """Decode an audio chunk and write it to the PyAudio stream.
 
         Opens or recreates the stream if the audio format changed.
@@ -386,6 +396,7 @@ class TextToSpeech(ModelComponent):
         :param fmt: Tuple of (sample_rate, channels) of the current stream
         :param stops: Times playback had been stopped when the audio was made
         :param turn: The user's turn the audio belongs to
+        :param text: The text the audio starts to speak, empty for the rest of it
         :returns: Tuple of (stream, fmt) for reuse by the caller
         """
         import pyaudio
@@ -413,7 +424,9 @@ class TextToSpeech(ModelComponent):
                     return stream, fmt
                 if self._reply_turn is None:
                     self._reply_turn = turn
+                    self._reply_text = ""
                     self._signal(VoiceSignal.AGENT_STARTED, turn)
+                self._reply_text += text
 
             for block in f.blocks(
                 self.config.block_size, dtype="float32", always_2d=True
@@ -439,7 +452,13 @@ class TextToSpeech(ModelComponent):
             except Exception:
                 pass
 
-    def _play(self, audio_chunk: Union[bytes, str, None], stops: int, turn: int = 0):
+    def _play(
+        self,
+        audio_chunk: Union[bytes, str, None],
+        stops: int,
+        turn: int = 0,
+        text: str = "",
+    ):
         """
         Adds a chunk of audio data to the playback queue. If the playback thread is not running, it will be started automatically.
 
@@ -447,8 +466,9 @@ class TextToSpeech(ModelComponent):
         :param stops: Times playback had been stopped when the text of the audio
             arrived. The audio is dropped if playback was stopped since
         :param turn: The user's turn the audio belongs to
+        :param text: The text the audio starts to speak, empty for the rest of it
         """
-        self._incoming_queue.put((audio_chunk, stops, turn))
+        self._incoming_queue.put((audio_chunk, stops, turn, text))
 
         # If the playback thread doesn't exist or isn't alive, start it.
         with self._thread_lock:
@@ -641,15 +661,18 @@ class TextToSpeech(ModelComponent):
             result = self._call_inference(inference_input)
             if result:
                 output = result["output"]
+                # Get text to send to playback with the first audio made for it
+                text = inference_input["query"]
                 # handle streaming local model generator of audio chunks
                 if isinstance(output, Iterator):
                     for chunk in output:
                         if self.config.play_on_device:
-                            self._play(chunk, stops, turn)
+                            self._play(chunk, stops, turn, text)
+                            text = ""
                         self._publish({"output": chunk})
                 else:
                     if self.config.play_on_device:
-                        self._play(output, stops, turn)
+                        self._play(output, stops, turn, text)
 
                     # publish result
                     self._publish(result)
