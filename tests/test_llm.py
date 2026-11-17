@@ -243,6 +243,32 @@ class TestLLMHistory:
             {"role": "user", "content": "doc\nagain"},
         ]
 
+    def test_a_streamed_reply_is_kept_without_the_replies_before_it(
+        self, llm, mock_model_client
+    ):
+        llm.config.chat_history = True
+        llm.config.stream = True
+        llm._in_think_block = False
+        llm._swallow_stream_ws = False
+        llm.result_partial = []
+        llm.result_complete = []
+        replies = iter([["Sure", "."], ["Yes", "."]])
+        mock_model_client.inference.side_effect = lambda _: {
+            "output": iter(next(replies))
+        }
+
+        llm._execution_step(topic=_ask(llm, "hello"))
+        llm._execution_step(topic=_ask(llm, "again"))
+        third = llm._create_input(topic=_ask(llm, "once more"))
+
+        assert third["query"] == [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "Sure."},
+            {"role": "user", "content": "again"},
+            {"role": "assistant", "content": "Yes."},
+            {"role": "user", "content": "once more"},
+        ]
+
     def test_a_failed_call_leaves_no_turn(self, llm, mock_model_client):
         llm.config.chat_history = True
         mock_model_client.inference.return_value = None

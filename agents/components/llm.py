@@ -645,6 +645,7 @@ class LLM(ModelComponent):
                 self._publish({"output": ""}, stream=True)
 
         self.history.add_reply("".join(self.result_complete))
+        self.result_complete = []  # empty the reply buffer
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""
