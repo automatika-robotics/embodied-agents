@@ -24,7 +24,7 @@ def no_server(monkeypatch):
     monkeypatch.setattr(OllamaClient, "_check_connection", lambda self: None)
 
 
-def make_client(capabilities=("completion", "tools")):
+def make_client(capabilities=("completion", "tools"), **model):
     """A client over a fake Ollama, which records the requests it gets. The
     fake reports the given capabilities for the model"""
     fake = MagicMock()
@@ -32,7 +32,7 @@ def make_client(capabilities=("completion", "tools")):
     fake.chat.return_value = {"message": {"content": "a cup"}}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("ollama.Client", MagicMock(return_value=fake))
-        client = OllamaClient(OllamaModel(name="m", checkpoint="m"))
+        client = OllamaClient(OllamaModel(name="m", checkpoint="m", **model))
     client.logger = MagicMock()
     return client
 
@@ -141,6 +141,29 @@ class TestContextLength:
         ollama._warn_on_a_small_context()
 
         ollama.logger.warning.assert_not_called()
+
+
+class TestKeepingTheModelLoaded:
+    def test_a_model_stays_loaded_until_the_client_is_deinitialized(self, ollama):
+        ollama.initialize()
+        assert ollama.client.generate.call_args.kwargs["keep_alive"] == -1
+        ollama.deinitialize()
+        assert ollama.client.generate.call_args.kwargs["keep_alive"] == 0
+
+    def test_the_time_a_model_stays_loaded_is_set_on_the_model(self):
+        client = make_client(keep_alive="10m")
+        client.initialize()
+        assert client.client.generate.call_args.kwargs["keep_alive"] == "10m"
+
+    def test_an_embedding_model_stays_loaded_as_set(self):
+        embedder = make_client(capabilities=["embedding"], keep_alive=600)
+        embedder.initialize()
+        assert embedder.client.embed.call_args.kwargs["keep_alive"] == 600
+
+    def test_a_model_is_loaded_with_the_options_of_its_requests(self):
+        client = make_client(options={"num_ctx": 8192})
+        client.initialize()
+        assert client.client.generate.call_args.kwargs["options"] == {"num_ctx": 8192}
 
 
 def test_tool_calls_reach_the_component_as_dicts(ollama):
@@ -255,7 +278,7 @@ class TestDecisionModels:
         decider.initialize()
         decider.client.generate.assert_not_called()
         loaded = decider.client.systemone.call_args.kwargs
-        assert loaded["model"] == "m" and loaded["keep_alive"] == 10
+        assert loaded["model"] == "m" and loaded["keep_alive"] == -1
         assert "warmup" in loaded["questions"]
         decider.deinitialize()
         assert decider.client.systemone.call_args.kwargs["keep_alive"] == 0
