@@ -524,6 +524,77 @@ class TestLLMExecutionStep:
         assert llm.history.request()[-1]["content"] == "sum is 5"
 
 
+class TestLLMStreamedQuery:
+    """The query arrives on a `StreamingString` topic, whole or in pieces"""
+
+    @pytest.fixture
+    def receive(self, llm):
+        topic = Topic(name="in", msg_type="StreamingString")
+        callback = topic.msg_type.callback(topic)
+        llm.trig_callbacks = {"in": callback}
+        llm.callbacks = {}
+
+        def receive(text, **streaming):
+            callback.callback(StreamingString.convert(text, **streaming))
+            llm._execution_step(topic=topic, msg=callback.msg)
+
+        return receive
+
+    @staticmethod
+    def _asked(mock_model_client):
+        """What the model was asked, one text for each call"""
+        return [
+            call.args[0]["query"][-1]["content"]
+            for call in mock_model_client.inference.call_args_list
+        ]
+
+    def test_a_streaming_string_topic_can_be_the_query(
+        self, rclpy_init, mock_model_client
+    ):
+        query = Topic(name="in", msg_type="StreamingString")
+        comp = LLM(
+            inputs=[query],
+            outputs=[Topic(name="out", msg_type="String")],
+            model_client=mock_model_client,
+            trigger=query,
+            component_name="test_llm_streamed_query",
+        )
+        assert "in" in comp.callbacks
+
+    def test_a_whole_text_is_answered(self, receive, mock_model_client):
+        receive("What time is it?")
+        assert self._asked(mock_model_client) == ["What time is it?"]
+
+    def test_a_streamed_text_is_answered_once_at_its_end(
+        self, receive, mock_model_client
+    ):
+        receive("What time", stream=True, done=False)
+        receive(" is it?", stream=True, done=False)
+        mock_model_client.inference.assert_not_called()
+        receive("", stream=True, done=True)
+        assert self._asked(mock_model_client) == ["What time is it?"]
+
+    def test_the_template_of_the_topic_renders_the_whole_text(
+        self, llm, receive, mock_model_client
+    ):
+        template = get_prompt_template("Answer briefly: {{ in }}")
+        llm.trig_callbacks["in"]._template = template
+        receive("What time", stream=True, done=False)
+        receive(" is it?", stream=True, done=True)
+        assert self._asked(mock_model_client) == ["Answer briefly: What time is it?"]
+
+    def test_the_reset_phrase_is_read_from_the_whole_text(
+        self, llm, receive, mock_model_client
+    ):
+        llm.config.chat_history = True
+        llm.history.add_turn("old")
+        llm.history.add_reply("fine")
+        receive("chat", stream=True, done=False)
+        receive(" reset", stream=True, done=True)
+        assert llm.history.request() == []
+        mock_model_client.inference.assert_not_called()
+
+
 class TestLLMToolCallHistory:
     """The history records a tool call exchange as OpenAI-compatible servers
     expect it: the assistant message with its tool calls, then one tool message

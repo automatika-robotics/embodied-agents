@@ -112,7 +112,7 @@ class MLLM(DepthLiftMixin, LLM):
         **kwargs,
     ):
         self.allowed_inputs = {
-            "Required": [String, [Image, RGBD]],
+            "Required": [[String, StreamingString], [Image, RGBD]],
             "Optional": [
                 DetectionsMultiSource,
                 Detections,
@@ -276,13 +276,13 @@ class MLLM(DepthLiftMixin, LLM):
         for i in self.callbacks.values():
             if (
                 i.input_topic.name in self._aux_inputs
-                or (item := i.get_output()) is None
+                or (item := i.get_output(whole=True)) is None
             ):
                 continue
             msg = i.msg
             msg_type = i.input_topic.msg_type
             # set trigger equal to a topic with type String if trigger not found
-            if msg_type == String:
+            if msg_type in (String, StreamingString):
                 query = query or item
                 context[i.input_topic.name] = item
             elif msg_type in [DetectionsMultiSource, Detections, Detections3D]:
@@ -736,12 +736,18 @@ class MLLM(DepthLiftMixin, LLM):
             super()._execution_step(*args, **kwargs)
             return
 
+        # Do not process text that is still being streamed
+        if not getattr(kwargs.get("msg"), "done", True):
+            return
+
         # If a task has been specified then handle it here
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             if not trigger:
                 return
             self.get_logger().debug(f"Received trigger on topic {trigger.name}")
-            if self._should_reset_chat(self.trig_callbacks[trigger.name].get_output()):
+            if self._should_reset_chat(
+                self.trig_callbacks[trigger.name].get_output(whole=True)
+            ):
                 self.history.reset()
                 self.get_logger().debug("Chat history reset by the reset phrase")
                 return

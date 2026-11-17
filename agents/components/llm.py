@@ -110,7 +110,7 @@ class LLM(ModelComponent):
             kwargs["allowed_inputs"]
             if kwargs.get("allowed_inputs")
             else {
-                "Required": [String],
+                "Required": [[String, StreamingString]],
                 "Optional": [DetectionsMultiSource, Detections, Detections3D],
             }
         )
@@ -516,7 +516,7 @@ class LLM(ModelComponent):
     def _extract_query_and_context(self, kwargs, context: dict) -> Optional[str]:
         """Extract the query from the trigger topic and initialize context."""
         if trigger := kwargs.get("topic"):
-            query = self.trig_callbacks[trigger.name].get_output()
+            query = self.trig_callbacks[trigger.name].get_output(whole=True)
             context[trigger.name] = query
             return query
         return None
@@ -541,11 +541,11 @@ class LLM(ModelComponent):
 
         # aggregate all inputs that are available
         for i in self.callbacks.values():
-            if (item := i.get_output()) is None:
+            if (item := i.get_output(whole=True)) is None:
                 continue
             msg_type = i.input_topic.msg_type
             # set trigger equal to a topic with type String if trigger not found
-            if msg_type == String:
+            if msg_type in (String, StreamingString):
                 query = query or item
                 context[i.input_topic.name] = item
             elif msg_type in [DetectionsMultiSource, Detections, Detections3D]:
@@ -692,12 +692,18 @@ class LLM(ModelComponent):
         :param kwargs:
         """
 
+        # Do not process incomplete streams
+        if not getattr(kwargs.get("msg"), "done", True):
+            return
+
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             if trigger:
                 self.get_logger().debug(f"Received trigger on topic {trigger.name}")
             else:
                 self.get_logger().debug("Got triggered by an event")
-            if self._should_reset_chat(self.trig_callbacks[trigger.name].get_output()):
+            if self._should_reset_chat(
+                self.trig_callbacks[trigger.name].get_output(whole=True)
+            ):
                 self.history.reset()
                 self.get_logger().debug("Chat history reset by the reset phrase")
                 return

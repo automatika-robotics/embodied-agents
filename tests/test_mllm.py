@@ -7,7 +7,7 @@ import numpy as np
 from unittest.mock import MagicMock
 
 from agents.config import MLLMConfig
-from agents.ros import Topic, Image
+from agents.ros import Topic, Image, StreamingString
 from agents.components.mllm import MLLM
 from tests.conftest import mock_component_internals
 from tests.test_vision import _SyntheticCamera, _callback, _image, _warnings
@@ -376,6 +376,56 @@ class TestMLLMChatReset:
         mllm._task = None  # set at configure
         mllm._execution_step(topic=trigger)
         assert mllm.history.request() == [system]
+
+
+class TestMLLMStreamedQuery:
+    """The question arrives on a `StreamingString` topic, whole or in pieces"""
+
+    @pytest.fixture
+    def receive(self, mllm):
+        topic = Topic(name="text_in", msg_type="StreamingString")
+        callback = topic.msg_type.callback(topic)
+        _see(mllm, None)  # a frame on the image topic
+        mllm.trig_callbacks = {"text_in": callback}
+
+        def receive(text, **streaming):
+            callback.callback(StreamingString.convert(text, **streaming))
+            mllm._execution_step(topic=topic, msg=callback.msg)
+
+        return receive
+
+    def test_a_streaming_string_topic_can_be_the_query(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = MLLM(
+            inputs=[
+                Topic(name="text_in", msg_type="StreamingString"),
+                Topic(name="img_in", msg_type="Image"),
+            ],
+            outputs=[Topic(name="out", msg_type="String")],
+            model_client=mock_model_client,
+            config=MLLMConfig(),
+            component_name="test_mllm_streamed_query",
+        )
+        assert "text_in" in comp.callbacks
+
+    def test_a_streamed_question_is_asked_once_at_its_end(
+        self, mllm, receive, mock_model_client
+    ):
+        mllm._task = None  # set at configure
+        receive("What do", stream=True, done=False)
+        mock_model_client.inference.assert_not_called()
+        receive(" you see?", stream=True, done=True)
+        mock_model_client.inference.assert_called_once()
+        request = mock_model_client.inference.call_args.args[0]
+        assert request["query"][-1]["content"] == "What do you see?"
+
+    def test_a_task_waits_for_the_end_of_a_streamed_question(
+        self, mllm, receive, mock_model_client
+    ):
+        mllm._task = "pointing"
+        receive("the red", stream=True, done=False)
+        mock_model_client.inference.assert_not_called()
 
 
 class TestMLLMSetTask:

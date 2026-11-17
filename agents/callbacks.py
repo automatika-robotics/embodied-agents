@@ -33,8 +33,7 @@ class StreamingStringCallback(TextCallback):
         self._stream_text: str = ""
 
     def callback(self, msg) -> None:
-        # self.msg is still the previous message here unless the stream is new or
-        # completed
+        # self.msg is the previous message unless the stream is new or completed
         if getattr(self.msg, "done", True):
             self._stream_text = ""
         self._stream_text += msg.data
@@ -45,8 +44,10 @@ class StreamingStringCallback(TextCallback):
         coalesced chunks, and whether the stream is done."""
         return {"data": self._stream_text, "done": self.msg.done}
 
-    def _get_output(self, **_) -> Optional[str]:
+    def _get_output(self, whole: bool = False, **_) -> Optional[str]:
         """Gets text.
+        :param whole: Get the full text of the current stream, with the template
+            of the topic applied, instead of its latest chunk
         :rtype: str | None
         """
 
@@ -56,6 +57,11 @@ class StreamingStringCallback(TextCallback):
         # return str if fixed str has been read
         if isinstance(self.msg, str):
             return self.msg
+        if whole:
+            # get text thus far with template applied to it
+            if self._template:
+                return self._template.render({self.input_topic.name: self._stream_text})
+            return self._stream_text
         # return ROS message data
         else:
             if self._template:
