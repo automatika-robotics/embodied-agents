@@ -122,6 +122,7 @@ __all__ = [
     "String",
     "StreamingString",
     "VoiceSignal",
+    "VOICE_SIGNALS_TOPIC",
     "Decision",
     "Video",
     "Audio",
@@ -384,6 +385,10 @@ class VoiceSignal(SupportedType):
         msg.text = text
         msg.complete = complete
         return msg
+
+
+# Topic on which the components that listen and speak publish their voice signals
+VOICE_SIGNALS_TOPIC = "voice_signals"
 
 
 class Decision(SupportedType):

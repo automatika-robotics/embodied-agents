@@ -8,9 +8,16 @@ import wave
 
 import pytest
 from unittest.mock import MagicMock, patch
+from rclpy.clock import Clock
 
+from agents.clients import RoboMLWSClient
 from agents.config import TextToSpeechConfig
-from agents.ros import MutuallyExclusiveCallbackGroup, StreamingString, Topic
+from agents.ros import (
+    MutuallyExclusiveCallbackGroup,
+    StreamingString,
+    Topic,
+    VoiceSignal,
+)
 from agents.components.model_component import ModelComponent
 from agents.components.texttospeech import TextToSpeech
 from tests.conftest import mock_component_internals
@@ -124,8 +131,13 @@ class TestTTSPlayback:
             component_name="test_tts_playback",
         )
         mock_component_internals(comp)
+        comp.create_publisher = MagicMock()
+        comp.destroy_publisher = MagicMock()
+        comp.get_clock = MagicMock(return_value=Clock())
         with patch.object(ModelComponent, "custom_on_configure"):
             comp.custom_on_configure()
+        with patch.object(ModelComponent, "custom_on_activate"):
+            comp.custom_on_activate()
         yield comp
         with patch.object(ModelComponent, "custom_on_deactivate"):
             comp.custom_on_deactivate()
@@ -136,11 +148,19 @@ class TestTTSPlayback:
         return pyaudio.PyAudio.return_value.open.return_value.write.call_count
 
     @staticmethod
-    def _receive(speaker, text, turn_id):
+    def _signals(speaker):
+        """The voice signals the speaker sent, as (kind, turn, complete)."""
+        return [
+            (call.args[0].kind, call.args[0].turn_id, call.args[0].complete)
+            for call in speaker.create_publisher.return_value.publish.call_args_list
+        ]
+
+    @staticmethod
+    def _receive(speaker, text, turn_id, **streaming):
         """A text of a turn arrives on the trigger topic of the speaker."""
         topic = Topic(name="text", msg_type="StreamingString")
         callback = topic.msg_type.callback(topic)
-        callback.callback(StreamingString.convert(text, turn_id=turn_id))
+        callback.callback(StreamingString.convert(text, turn_id=turn_id, **streaming))
         speaker.trig_callbacks = {"text": callback}
         speaker._execution_step(topic=topic, msg=callback.msg)
 
@@ -315,6 +335,68 @@ class TestTTSPlayback:
         assert _wait_for(lambda: self._played(pyaudio) == 1)
         time.sleep(0.05)
         assert self._played(pyaudio) == 1
+
+    def test_a_reply_signals_its_start_and_its_end(self, speaker, mock_model_client):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._receive(speaker, "Hello.", turn_id=7)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+        assert self._signals(speaker) == [
+            (VoiceSignal.AGENT_STARTED, 7, False),
+            (VoiceSignal.AGENT_STOPPED, 7, True),
+        ]
+
+    def test_a_streamed_reply_signals_one_start_and_one_end(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        for text in ("One.", "Two.", "Three."):
+            self._receive(speaker, text, turn_id=7, stream=True, done=False)
+        assert _wait_for(lambda: self._played(pyaudio) == 3)
+        assert self._signals(speaker) == [(VoiceSignal.AGENT_STARTED, 7, False)]
+        self._receive(speaker, "", turn_id=7, stream=True, done=True)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+        assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 7, True)
+
+    def test_a_stop_signals_the_end_of_an_unfinished_reply(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._receive(speaker, "One.", turn_id=7, stream=True, done=False)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        speaker.stop_playback.__wrapped__(speaker)
+        assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 7, False)
+        # The rest of the stopped reply and another stop signal nothing
+        self._receive(speaker, "", turn_id=7, stream=True, done=True)
+        speaker.stop_playback.__wrapped__(speaker)
+        time.sleep(0.05)
+        assert len(self._signals(speaker)) == 2
+
+    def test_a_stop_while_nothing_is_spoken_signals_nothing(self, speaker):
+        speaker.stop_playback.__wrapped__(speaker)
+        assert self._signals(speaker) == []
+
+    def test_deactivating_signals_the_end_of_an_unfinished_reply(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._receive(speaker, "One.", turn_id=7, stream=True, done=False)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        with patch.object(ModelComponent, "custom_on_deactivate"):
+            speaker.custom_on_deactivate()
+        assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 7, False)
+        speaker.destroy_publisher.assert_called_once()
+
+    def test_audio_streamed_from_a_websocket_server_gets_no_signals(self, speaker):
+        speaker.model_client = MagicMock(spec=RoboMLWSClient)
+        self._restart(speaker)
+        assert speaker._signals is None
+
+    def test_audio_sent_to_another_machine_gets_no_signals(self, speaker):
+        speaker.config = TextToSpeechConfig(
+            play_on_device=True, stream_to_ip="127.0.0.1", stream_to_port=5004
+        )
+        self._restart(speaker)
+        assert speaker._signals is None
 
 
 class TestLocalTTSModelDetection:

@@ -17,6 +17,8 @@ from ..ros import (
     StreamingString,
     String,
     Topic,
+    VOICE_SIGNALS_TOPIC,
+    VoiceSignal,
     component_action,
 )
 from ..utils import load_model_repo, validate_func_args
@@ -27,7 +29,7 @@ from .model_component import ModelComponent
 
 class TextToSpeech(ModelComponent):
     """
-    This component takes in text input and outputs an audio representation of the text using TTS models (e.g. TransformersTTS). The generated audio can be played using any audio playback device available on the agent.
+    This component takes in text input and outputs an audio representation of the text using TTS models (e.g. TransformersTTS). The generated audio can be played using any audio playback device available on the agent. When it is, the start and end of each reply are published as `VoiceSignal` messages on the `voice_signals` topic.
 
     :param inputs: The input topics for the TTS.
         This should be a list of Topic objects, limited to String type.
@@ -130,6 +132,10 @@ class TextToSpeech(ModelComponent):
         self._turn = 0  # turn of the last text received
         self._stopped_turn = 0  # turn that was being spoken at the last stop
 
+        self._signals = None  # publisher of voice signals
+        self._reply_turn: Optional[int] = None  # turn of the reply being spoken
+        self._reply_lock = threading.Lock()
+
         # If play_on_device is enabled, start a playing stream on a separate thread
         if self.config.play_on_device:
             self._incoming_queue = queue.Queue()
@@ -156,12 +162,28 @@ class TextToSpeech(ModelComponent):
             with items.mutex:
                 items.queue.clear()
 
+        # Signal the start and end of the replies played on this device
+        self._reply_turn = None
+        streamed = isinstance(self.model_client, RoboMLWSClient) and self.config.stream
+        # Only create the signals topic when playing on device
+        if self.config.play_on_device and not (self.config.stream_to_ip or streamed):
+            topic = Topic(name=VOICE_SIGNALS_TOPIC, msg_type="VoiceSignal")
+            self._signals = self.create_publisher(
+                topic.ros_msg_type, topic.name, topic.qos_profile.to_ros()
+            )
+
         # Activate component
         super().custom_on_activate()
 
     def custom_on_deactivate(self):
-        # Stop the synthesis thread and drop the texts it has not reached
+        # Stop the synthesis thread
         self._stops += 1
+        self._reply_stopped(complete=False)
+        # Destroy the signals publisher
+        with self._reply_lock:
+            if self._signals:
+                self.destroy_publisher(self._signals)
+                self._signals = None
         self._texts.put(None)
 
         if self.config.play_on_device:
@@ -207,6 +229,33 @@ class TextToSpeech(ModelComponent):
         else:
             return chunk
 
+    def _signal(self, kind: int, turn: int, complete: bool = False):
+        """Publish a voice signal, called with the reply lock held.
+
+        :param kind: Kind of signal, one of the kinds of VoiceSignal
+        :param turn: The user's turn the reply belongs to
+        :param complete: For AGENT_STOPPED, whether the reply was spoken to its end
+        """
+        if self._signals:
+            self._signals.publish(
+                VoiceSignal.convert(
+                    kind,
+                    turn_id=turn,
+                    complete=complete,
+                    stamp=self.get_clock().now().to_msg(),
+                )
+            )
+
+    def _reply_stopped(self, complete: bool):
+        """Signal that the reply being spoken stopped, if one was being spoken.
+
+        :param complete: Whether the reply was spoken to its end
+        """
+        with self._reply_lock:
+            if self._reply_turn is not None:
+                self._signal(VoiceSignal.AGENT_STOPPED, self._reply_turn, complete)
+                self._reply_turn = None
+
     def _stream_audio_udp(self):
         """Streams audio chunks to a target IP and port over UDP."""
         # import package
@@ -237,7 +286,7 @@ class TextToSpeech(ModelComponent):
                     )
                     break
 
-                chunk, stops = item
+                chunk, stops, _ = item
                 # skip chunks if new stop playback was called
                 if stops != self._stops:
                     continue
@@ -306,22 +355,27 @@ class TextToSpeech(ModelComponent):
                     )
                     break
 
-                chunk, stops = item
+                chunk, stops, turn = item
                 # skip chunks if new stop playback was called
                 if stops != self._stops:
+                    continue
+
+                # The reply was spoken to its end
+                if chunk is None:
+                    self._reply_stopped(complete=True)
                     continue
 
                 output_bytes = self.__get_audio_bytes(chunk)
                 try:
                     stream, fmt = self.__play_chunk(
-                        output_bytes, audio_interface, stream, fmt, stops
+                        output_bytes, audio_interface, stream, fmt, stops, turn
                     )
                 except Exception as e:
                     self.get_logger().error(f"Error processing audio chunk: {e}")
         finally:
             self.__cleanup_audio(stream, audio_interface)
 
-    def __play_chunk(self, audio_bytes, audio_interface, stream, fmt, stops):
+    def __play_chunk(self, audio_bytes, audio_interface, stream, fmt, stops, turn):
         """Decode an audio chunk and write it to the PyAudio stream.
 
         Opens or recreates the stream if the audio format changed.
@@ -331,6 +385,7 @@ class TextToSpeech(ModelComponent):
         :param stream: Current PyAudio stream or None
         :param fmt: Tuple of (sample_rate, channels) of the current stream
         :param stops: Times playback had been stopped when the audio was made
+        :param turn: The user's turn the audio belongs to
         :returns: Tuple of (stream, fmt) for reuse by the caller
         """
         import pyaudio
@@ -351,6 +406,14 @@ class TextToSpeech(ModelComponent):
                     output_device_index=self.config.device,
                 )
                 fmt = new_fmt
+
+            # The first sound of a reply, unless playback was stopped since
+            with self._reply_lock:
+                if stops != self._stops:
+                    return stream, fmt
+                if self._reply_turn is None:
+                    self._reply_turn = turn
+                    self._signal(VoiceSignal.AGENT_STARTED, turn)
 
             for block in f.blocks(
                 self.config.block_size, dtype="float32", always_2d=True
@@ -376,15 +439,16 @@ class TextToSpeech(ModelComponent):
             except Exception:
                 pass
 
-    def _play(self, audio_chunk: Union[bytes, str], stops: int):
+    def _play(self, audio_chunk: Union[bytes, str, None], stops: int, turn: int = 0):
         """
         Adds a chunk of audio data to the playback queue. If the playback thread is not running, it will be started automatically.
 
-        :param audio_chunk: Audio to play
+        :param audio_chunk: Audio to play, or None for the end of a reply
         :param stops: Times playback had been stopped when the text of the audio
             arrived. The audio is dropped if playback was stopped since
+        :param turn: The user's turn the audio belongs to
         """
-        self._incoming_queue.put((audio_chunk, stops))
+        self._incoming_queue.put((audio_chunk, stops, turn))
 
         # If the playback thread doesn't exist or isn't alive, start it.
         with self._thread_lock:
@@ -436,6 +500,7 @@ class TextToSpeech(ModelComponent):
         self._stops += 1
         # Texts of the same turn that arrive are dropped
         self._stopped_turn = self._turn
+        self._reply_stopped(complete=False)
         return True, "Playback stopped and pending audio cleared"
 
     @component_action(
@@ -481,6 +546,8 @@ class TextToSpeech(ModelComponent):
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""
+        # TODO: Tie the audio to its text and send voice signals for it, once
+        # a websocket server streams the audio of speech models and marks its end
         try:
             tokens = self.resp_queue.get(block=True)
             if self.config.play_on_device:
@@ -526,19 +593,27 @@ class TextToSpeech(ModelComponent):
             return None
 
         # Drop text of a stopped turn
-        turn = getattr(kwargs.get("msg"), "turn_id", 0)
+        msg = kwargs.get("msg")
+        turn = getattr(msg, "turn_id", 0)
         if turn and turn == self._stopped_turn:
             return
         self._turn = turn
 
+        # A streamed reply ends at its text marked done
+        done = getattr(msg, "done", True)
+
         # create inference input
         inference_input = self._create_input(*args, **kwargs)
-        if not inference_input:
+        # An empty text marked done is the end of a streamed reply
+        if not inference_input and not (getattr(msg, "stream", False) and done):
             self.get_logger().warning("Input not received, not calling model inference")
             return
 
-        # Queue the text for audio synthesis
-        self._texts.put((inference_input, self._stops))
+        # Queue the text for audio synthesis, and the end of the reply after it
+        if inference_input:
+            self._texts.put((inference_input, self._stops, turn))
+        if done:
+            self._texts.put((None, self._stops, turn))
         with self._thread_lock:
             if self._synthesis_thread is None or not self._synthesis_thread.is_alive():
                 self._synthesis_thread = threading.Thread(
@@ -552,8 +627,14 @@ class TextToSpeech(ModelComponent):
             item = self._texts.get()
             if item is None:
                 break
-            inference_input, stops = item
+            inference_input, stops, turn = item
             if stops != self._stops:
+                continue
+
+            # The end of the reply follows its audio to playback
+            if inference_input is None:
+                if self.config.play_on_device:
+                    self._play(None, stops, turn)
                 continue
 
             # call model inference
@@ -564,11 +645,11 @@ class TextToSpeech(ModelComponent):
                 if isinstance(output, Iterator):
                     for chunk in output:
                         if self.config.play_on_device:
-                            self._play(chunk, stops)
+                            self._play(chunk, stops, turn)
                         self._publish({"output": chunk})
                 else:
                     if self.config.play_on_device:
-                        self._play(output, stops)
+                        self._play(output, stops, turn)
 
                     # publish result
                     self._publish(result)
