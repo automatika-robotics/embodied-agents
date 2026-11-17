@@ -4,7 +4,7 @@ import pytest
 from unittest.mock import MagicMock, PropertyMock, patch
 
 from agents.config import SemanticRouterConfig, LLMConfig
-from agents.ros import Topic, Route
+from agents.ros import Topic, Route, StreamingString
 from agents.components.llm import LLM
 from agents.components.semantic_router import SemanticRouter, RouterMode
 from agents.clients.model_base import ModelClient
@@ -115,6 +115,39 @@ class TestRouterConstruction:
                 model_client=client,
                 component_name="test_notool_router",
             )
+
+
+class TestStreamedInput:
+    """The text to route arrives on a `StreamingString` topic, whole or in pieces"""
+
+    def test_a_streaming_string_topic_can_be_the_input(
+        self, rclpy_init, routes, mock_db_client
+    ):
+        router = SemanticRouter(
+            inputs=[Topic(name="in", msg_type="StreamingString")],
+            routes=routes,
+            db_client=mock_db_client,
+            config=SemanticRouterConfig(router_name="test_router"),
+            component_name="test_streamed_input_router",
+        )
+        assert "in" in router.callbacks
+
+    def test_a_streamed_text_is_routed_once_at_its_end(
+        self, rclpy_init, routes, decision_client
+    ):
+        router = decision_router(decision_client, routes, name="streamed_router")
+        topic = Topic(name="in", msg_type="StreamingString")
+        callback = topic.msg_type.callback(topic)
+        router.trig_callbacks = {"in": callback}
+
+        for text, done in (("Head over to", False), (" the living room", True)):
+            callback.callback(StreamingString.convert(text, stream=True, done=done))
+            router._execution_step(topic=topic, msg=callback.msg)
+
+        decision_client.inference.assert_called_once()
+        router.publishers_dict["nav"].publish.assert_called_once_with(
+            "Head over to the living room"
+        )
 
 
 def decision_answer(choice, confidence):

@@ -1,12 +1,12 @@
-from typing import Optional, List, Union, Dict, Callable, cast
 import json
-from pathlib import Path
 from enum import Enum
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Union, cast
 
 from ..clients.db_base import DBClient
 from ..clients.model_base import ModelClient
-from ..config import SemanticRouterConfig, LLMConfig
-from ..ros import String, Topic, Route, get_logger, Event, Action
+from ..config import LLMConfig, SemanticRouterConfig
+from ..ros import Action, Event, Route, StreamingString, String, Topic, get_logger
 from ..utils import validate_func_args
 from .llm import LLM
 
@@ -123,7 +123,7 @@ class SemanticRouter(LLM):
         component_name: str,
         **kwargs,
     ):
-        self.allowed_inputs = {"Required": [String]}
+        self.allowed_inputs = {"Required": [[String, StreamingString]]}
         self.allowed_outputs = {"Required": [String]}
 
         # Prepare output topics
@@ -596,8 +596,12 @@ class SemanticRouter(LLM):
         if not trigger:
             return
 
+        # Do not process text that is still being streamed
+        if not getattr(kwargs.get("msg"), "done", True):
+            return
+
         self.get_logger().debug(f"Received trigger on {trigger.name}")
-        self._current_payload = self.trig_callbacks[trigger.name].get_output()
+        self._current_payload = self.trig_callbacks[trigger.name].get_output(whole=True)
 
         if not self._current_payload:
             return
