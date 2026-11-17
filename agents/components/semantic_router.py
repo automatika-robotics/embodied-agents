@@ -124,7 +124,7 @@ class SemanticRouter(LLM):
         **kwargs,
     ):
         self.allowed_inputs = {"Required": [[String, StreamingString]]}
-        self.allowed_outputs = {"Required": [String]}
+        self.allowed_outputs = {"Required": [[String, StreamingString]]}
 
         # Prepare output topics
         self.routes_dict: Dict[str, Route] = {}
@@ -407,7 +407,7 @@ class SemanticRouter(LLM):
 
         for target in targets:
             # We strictly expect Topics here (either external or internal event topics)
-            self.publishers_dict[target.name].publish(payload)
+            self.publishers_dict[target.name].publish(payload, turn_id=self._turn)
 
     def _initialize_vector_routes(self):
         """(VECTOR MODE) Create routes by saving route samples in the database."""
@@ -597,8 +597,10 @@ class SemanticRouter(LLM):
             return
 
         # Do not process text that is still being streamed
-        if not getattr(kwargs.get("msg"), "done", True):
+        msg = kwargs.get("msg")
+        if not getattr(msg, "done", True):
             return
+        self._turn = getattr(msg, "turn_id", 0)
 
         self.get_logger().debug(f"Received trigger on {trigger.name}")
         self._current_payload = self.trig_callbacks[trigger.name].get_output(whole=True)

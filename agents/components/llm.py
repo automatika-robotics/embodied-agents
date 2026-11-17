@@ -136,6 +136,7 @@ class LLM(ModelComponent):
         self.history = ChatHistory(self.config._system_prompt)
         # The budget is resolved from the model at configure
         self._history_budget = self.config.history_budget
+        self._turn = 0  # turn of the text being answered
 
         super().__init__(
             inputs,
@@ -608,7 +609,10 @@ class LLM(ModelComponent):
             if self.config.break_character in token:
                 self.result_complete += self.result_partial
                 self._publish(
-                    {"output": "".join(self.result_partial)}, stream=True, done=False
+                    {"output": "".join(self.result_partial)},
+                    stream=True,
+                    done=False,
+                    turn_id=self._turn,
                 )
                 self.result_partial = []
         else:
@@ -616,7 +620,10 @@ class LLM(ModelComponent):
             # Publish tokens as they arrive
             # If the token is empty, indicate that the stream is finished
             self._publish(
-                {"output": token}, stream=True, done=(False if token else True)
+                {"output": token},
+                stream=True,
+                done=(False if token else True),
+                turn_id=self._turn,
             )
             self.result_partial = []
 
@@ -637,12 +644,16 @@ class LLM(ModelComponent):
         if self.config.break_character:
             if self.result_partial:
                 self.result_complete += self.result_partial
-                self._publish({"output": "".join(self.result_partial)}, stream=True)
+                self._publish(
+                    {"output": "".join(self.result_partial)},
+                    stream=True,
+                    turn_id=self._turn,
+                )
                 self.result_partial = []
             else:
                 # Publish an empty msg to mark the end of stream
                 # (useful only with StreamingText)
-                self._publish({"output": ""}, stream=True)
+                self._publish({"output": ""}, stream=True, turn_id=self._turn)
 
         self.history.add_reply("".join(self.result_complete))
         self.result_complete = []  # empty the reply buffer
@@ -693,8 +704,10 @@ class LLM(ModelComponent):
         """
 
         # Do not process incomplete streams
-        if not getattr(kwargs.get("msg"), "done", True):
+        msg = kwargs.get("msg")
+        if not getattr(msg, "done", True):
             return
+        self._turn = getattr(msg, "turn_id", 0)
 
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             if trigger:
@@ -740,7 +753,7 @@ class LLM(ModelComponent):
                 return
 
             # publish inference result
-            self._publish(result)
+            self._publish(result, turn_id=self._turn)
 
     @component_action(
         description={

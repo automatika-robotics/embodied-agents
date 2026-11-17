@@ -420,6 +420,11 @@ class TestMLLMStreamedQuery:
         request = mock_model_client.inference.call_args.args[0]
         assert request["query"][-1]["content"] == "What do you see?"
 
+    def test_the_answer_carries_the_turn_of_the_question(self, mllm, receive):
+        mllm._task = None  # set at configure
+        receive("What do you see?", turn_id=7)
+        assert mllm.publishers_dict["out"].publish.call_args.kwargs["turn_id"] == 7
+
     def test_a_task_waits_for_the_end_of_a_streamed_question(
         self, mllm, receive, mock_model_client
     ):
@@ -540,6 +545,24 @@ class TestTextAboutAPicture:
         describer._execution_step(topic=Topic(name="text_in", msg_type="String"))
         _, kwargs = describer.publishers_dict["reply"].publish.call_args
         assert kwargs["stamp"] == picture.header.stamp
+
+    def test_the_reply_carries_the_turn_of_the_question(
+        self, describer, mock_model_client
+    ):
+        mock_model_client.inference.return_value = {"output": "a cup on the table"}
+        trig = MagicMock()
+        trig.get_output.return_value = "what do you see"
+        describer.trig_callbacks = {"text_in": trig}
+        picture = _image("cam")
+        describer.callbacks = {
+            "img_in": _callback(picture, output=np.zeros((2, 2, 3)), name="img_in")
+        }
+        describer._execution_step(
+            topic=Topic(name="text_in", msg_type="StreamingString"),
+            msg=StreamingString.convert("what do you see", turn_id=7),
+        )
+        _, kwargs = describer.publishers_dict["reply"].publish.call_args
+        assert kwargs["turn_id"] == 7
 
     def test_several_pictures_leave_the_stamp_to_the_publisher(
         self, describer, mock_model_client

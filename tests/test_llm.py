@@ -594,6 +594,34 @@ class TestLLMStreamedQuery:
         assert llm.history.request() == []
         mock_model_client.inference.assert_not_called()
 
+    def test_the_reply_carries_the_turn_of_the_text_it_answers(self, llm, receive):
+        receive("What time is it?", turn_id=7)
+        assert llm.publishers_dict["out"].publish.call_args.kwargs["turn_id"] == 7
+
+    def test_every_piece_of_a_streamed_reply_carries_the_turn(
+        self, llm, receive, mock_model_client
+    ):
+        llm.config.stream = True
+        llm._in_think_block = False
+        llm._swallow_stream_ws = False
+        llm.result_partial = []
+        llm.result_complete = []
+        mock_model_client.inference.return_value = {
+            "output": iter(["Noon", ".", " Lunch", "."])
+        }
+        receive("What time is it?", turn_id=7)
+        pieces = llm.publishers_dict["out"].publish.call_args_list
+        assert [piece.args[0] for piece in pieces] == ["Noon.", " Lunch.", ""]
+        assert all(piece.kwargs["turn_id"] == 7 for piece in pieces)
+
+    def test_a_text_without_a_turn_is_answered_without_one(
+        self, llm, receive, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": "test"}
+        receive("What time is it?", turn_id=7)
+        receive("And tomorrow?")
+        assert llm.publishers_dict["out"].publish.call_args.kwargs["turn_id"] == 0
+
 
 class TestLLMToolCallHistory:
     """The history records a tool call exchange as OpenAI-compatible servers

@@ -621,10 +621,11 @@ class MLLM(DepthLiftMixin, LLM):
         return frames[0]
 
     def _publish_task_specific_outputs(
-        self, result: MutableMapping
+        self, result: MutableMapping, turn_id: int = 0
     ) -> Tuple[List[str], Optional[Dict]]:
         """Publish outputs based on task type.
 
+        :param turn_id: Turn of the text being answered, 0 when there is none
         :returns: (names of the topics published on, the lifted 3D fields
             when the 3D lift ran, else None)
         """
@@ -636,7 +637,9 @@ class MLLM(DepthLiftMixin, LLM):
             result["output"] = self._strip_think_tokens(result["output"])
             self.history.add_reply(result["output"])
             for pub_name in self._string_publishers:
-                self.publishers_dict[pub_name].publish(**result, stamp=stamp)
+                self.publishers_dict[pub_name].publish(
+                    **result, stamp=stamp, turn_id=turn_id
+                )
                 published.append(pub_name)
         elif self._task in ("pointing", "trajectory"):
             for pub_name in self._poi_publishers:
@@ -737,7 +740,8 @@ class MLLM(DepthLiftMixin, LLM):
             return
 
         # Do not process text that is still being streamed
-        if not getattr(kwargs.get("msg"), "done", True):
+        msg = kwargs.get("msg")
+        if not getattr(msg, "done", True):
             return
 
         # If a task has been specified then handle it here
@@ -771,7 +775,9 @@ class MLLM(DepthLiftMixin, LLM):
 
             # Publish results to output topics in accordance with the tasks
             if result:
-                self._publish_task_specific_outputs(result)
+                self._publish_task_specific_outputs(
+                    result, turn_id=getattr(msg, "turn_id", 0)
+                )
                 if result.get("thinking"):
                     self.get_logger().info(f"<think>{result['thinking']}</think>")
 
