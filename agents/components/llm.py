@@ -588,6 +588,9 @@ class LLM(ModelComponent):
         """
         Processes a single token from a stream based on the break_character config.
         """
+        # Ignore empty tokens
+        if not token:
+            return
         if self.config.strip_think_tokens:
             if "<think>" in token:
                 self._in_think_block = True
@@ -618,12 +621,8 @@ class LLM(ModelComponent):
         else:
             self.result_complete.append(token)
             # Publish tokens as they arrive
-            # If the token is empty, indicate that the stream is finished
             self._publish(
-                {"output": token},
-                stream=True,
-                done=(False if token else True),
-                turn_id=self._turn,
+                {"output": token}, stream=True, done=False, turn_id=self._turn
             )
             self.result_partial = []
 
@@ -640,26 +639,19 @@ class LLM(ModelComponent):
             )
         self._in_think_block = False
         self._swallow_stream_ws = False
-        # Send remaining result after break character or termination if any
-        if self.config.break_character:
-            if self.result_partial:
-                self.result_complete += self.result_partial
-                self._publish(
-                    {"output": "".join(self.result_partial)},
-                    stream=True,
-                    turn_id=self._turn,
-                )
-                self.result_partial = []
-            else:
-                # Publish an empty msg to mark the end of stream
-                # (useful only with StreamingText)
-                self._publish({"output": ""}, stream=True, turn_id=self._turn)
+        # Empty the buffers before publishing, for the next reply to start clean
+        rest = "".join(self.result_partial)
+        self.history.add_reply("".join(self.result_complete) + rest)
+        self.result_partial = []
+        self.result_complete = []
 
-        self.history.add_reply("".join(self.result_complete))
-        self.result_complete = []  # empty the reply buffer
+        # Mark the end of the reply, with what remains of it or an empty text
+        self._publish({"output": rest}, stream=True, turn_id=self._turn)
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""
+        # TODO: End a reply when the connection is lost, the client stops
+        # without sending the terminator
         try:
             token = self.resp_queue.get(block=True)
             if token and token != self.config.response_terminator:
@@ -690,6 +682,11 @@ class LLM(ModelComponent):
             self.get_logger().error(str(e))
             # raise a fallback trigger via health status
             self.health_status.set_fail_algorithm()
+            # Finalize a broken stream
+            if self.result_complete or self.result_partial:
+                self.__finalize_stream()
+            self._in_think_block = False
+            self._swallow_stream_ws = False
         finally:
             # Finalize the generator even when iteration was abandoned by an
             # exception (so the iterator doesnt wait for garbage collection)

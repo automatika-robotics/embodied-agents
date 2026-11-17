@@ -790,7 +790,9 @@ class TestLLMThinkTokens:
         llm._LLM__finalize_stream()
 
         llm.get_logger.return_value.warning.assert_called_once()
-        llm.publishers_dict["out"].publish.assert_not_called()
+        # nothing of the block is published, only the end of the reply
+        publish = llm.publishers_dict["out"].publish
+        assert [call.args[0] for call in publish.call_args_list] == [""]
 
 
 class TestLLMStreamCleanup:
@@ -818,9 +820,92 @@ class TestLLMStreamCleanup:
 
         # keep a reference so finalization cannot come from refcounting
         result = {"output": stream()}
-        llm._LLM__handle_streaming_generator(result)
+        # publishing the end of the broken reply raises as well
+        with pytest.raises(RuntimeError):
+            llm._LLM__handle_streaming_generator(result)
 
         assert closed == [True]
+
+
+class TestLLMStreamEnd:
+    """A streamed reply is ended once, by a text marked done, however it ends"""
+
+    @pytest.fixture
+    def streaming(self, llm):
+        llm.config.stream = True
+        llm.config.chat_history = True
+        llm._in_think_block = False
+        llm._swallow_stream_ws = False
+        llm.result_partial = []
+        llm.result_complete = []
+        return llm
+
+    @staticmethod
+    def _reply(llm, question, tokens):
+        """The model streams a reply to a question"""
+        llm.history.add_turn(question)
+        llm._LLM__handle_streaming_generator({"output": tokens})
+
+    @staticmethod
+    def _published(llm):
+        """The texts published since the last call, as (text, done)"""
+        publish = llm.publishers_dict["out"].publish
+        texts = [
+            (call.args[0], call.kwargs.get("done", True))
+            for call in publish.call_args_list
+        ]
+        publish.reset_mock()
+        return texts
+
+    @staticmethod
+    def _broken(tokens):
+        """A stream that fails after its tokens"""
+        yield from tokens
+        raise RuntimeError("connection lost")
+
+    def test_token_by_token_the_end_is_sent_when_the_stream_ends(self, streaming):
+        streaming.config.break_character = ""
+        self._reply(streaming, "q", iter(["Noon", "."]))
+        assert self._published(streaming) == [
+            ("Noon", False),
+            (".", False),
+            ("", True),
+        ]
+
+    def test_an_empty_token_does_not_end_the_reply(self, streaming):
+        streaming.config.break_character = ""
+        self._reply(streaming, "q", iter(["Noon", "", ".", ""]))
+        assert self._published(streaming) == [
+            ("Noon", False),
+            (".", False),
+            ("", True),
+        ]
+
+    def test_a_stream_that_breaks_off_is_ended_and_kept(self, streaming):
+        self._reply(streaming, "q1", self._broken(["Noon", ".", " It", " is"]))
+        assert self._published(streaming) == [("Noon.", False), (" It is", True)]
+        streaming.health_status.set_fail_algorithm.assert_called_once()
+
+        self._reply(streaming, "q2", iter(["Yes", "."]))
+        assert self._published(streaming) == [("Yes.", False), ("", True)]
+        assert [message["content"] for message in streaming.history.request()] == [
+            "q1",
+            "Noon. It is",
+            "q2",
+            "Yes.",
+        ]
+
+    def test_a_stream_that_fails_before_any_token_sends_nothing(self, streaming):
+        self._reply(streaming, "q1", self._broken([]))
+        assert self._published(streaming) == []
+        assert not streaming.history.current.answered
+
+    def test_a_stream_that_breaks_off_while_thinking_leaves_the_next_reply_whole(
+        self, streaming
+    ):
+        self._reply(streaming, "q1", self._broken(["<think>", "hmm"]))
+        self._reply(streaming, "q2", iter(["Yes", "."]))
+        assert self._published(streaming) == [("Yes.", False), ("", True)]
 
 
 class TestLLMWarmup:
