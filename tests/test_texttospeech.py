@@ -22,6 +22,10 @@ from agents.components.model_component import ModelComponent
 from agents.components.texttospeech import TextToSpeech
 from tests.conftest import mock_component_internals
 
+# Imported before any test, as a module first imported while a fixture patches
+# sys.modules is dropped from it afterwards
+import agents.utils.local_tts
+
 
 class TestTTSConstruction:
     def test_with_model_client(self, rclpy_init, mock_model_client):

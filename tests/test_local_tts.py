@@ -5,6 +5,10 @@ import pytest
 import numpy as np
 from unittest.mock import MagicMock, call, patch
 
+# Imported before any test, as a module first imported while a fixture patches
+# sys.modules is dropped from it afterwards
+import agents.utils.local_tts
+
 
 @pytest.fixture
 def mock_sherpa():
