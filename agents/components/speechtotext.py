@@ -195,6 +195,13 @@ class SpeechToText(ModelComponent):
                     * self.config.min_chunk_size
                     / (1000 * self.config._block_size)
                 )
+            else:
+                # start transcription on a different thread
+                self.utterances = queue.Queue()
+                self.transcription_thread = threading.Thread(
+                    target=self._transcribe_utterances, daemon=True
+                )
+                self.transcription_thread.start()
 
             # start listening thread
             self.listening_thread = threading.Thread(
@@ -208,6 +215,9 @@ class SpeechToText(ModelComponent):
             self.event.set()
             if self.listening_thread:
                 self.listening_thread.join()
+            if not self.config.stream:
+                self.utterances.put(None)
+                self.transcription_thread.join()
 
         # Deactivate component
         super().custom_on_deactivate()
@@ -355,9 +365,17 @@ class SpeechToText(ModelComponent):
                     self._execution_step(speech=self.speech_buffer)
                     # Send termination token
                     self._execution_step(speech=[b"\r\n"])
+                    self.speech_buffer.clear()
                 else:
-                    self._execution_step(speech=self.speech_buffer)
-            self.speech_buffer.clear()
+                    # Hand the speech over with a new buffer for the next speech
+                    speech = self.speech_buffer
+                    self.speech_buffer = deque(maxlen=speech.maxlen)
+                    self.utterances.put(speech)
+
+    def _transcribe_utterances(self) -> None:
+        """Transcribes the utterances that ended, one at a time and in order"""
+        while (speech := self.utterances.get()) is not None:
+            self._execution_step(speech=speech)
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""

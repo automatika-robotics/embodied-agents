@@ -1,12 +1,15 @@
 """Tests for SpeechToText component — requires rclpy."""
 
+import queue
 import sys
+from collections import deque
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from agents.config import SpeechToTextConfig
 from agents.ros import Action, Topic, VoiceSignal
+from agents.utils import VADStatus
 from agents.components.speechtotext import SpeechToText
 from tests.conftest import mock_component_internals
 
@@ -146,6 +149,87 @@ class TestSTTCreateInput:
 
         result = stt._create_input(topic=trigger)
         assert result is None
+
+
+class TestSTTEndOfSpeech:
+    """What happens to the buffered speech when the VAD reports its end"""
+
+    @pytest.fixture
+    def stt(self, rclpy_init, mock_model_client):
+        audio = Topic(name="audio", msg_type="Audio")
+        text = Topic(name="text", msg_type="String")
+        comp = SpeechToText(
+            inputs=[audio],
+            outputs=[text],
+            model_client=mock_model_client,
+            config=SpeechToTextConfig(enable_vad=True),
+            trigger=audio,
+            component_name="test_stt_end_of_speech",
+        )
+        mock_component_internals(comp)
+        comp.speech_buffer = deque(maxlen=10)
+        comp.utterances = queue.Queue()
+        return comp
+
+    @staticmethod
+    def _end_of_speech(stt, *blocks):
+        stt.speech_buffer.extend(blocks)
+        stt._SpeechToText__process_vad_output(VADStatus.END)
+
+    @staticmethod
+    def _transcribe(stt):
+        """Run the transcription thread's loop over what is waiting"""
+        stt.utterances.put(None)
+        stt._transcribe_utterances()
+
+    def test_the_listening_thread_does_not_transcribe(self, stt, mock_model_client):
+        self._end_of_speech(stt, b"aaa", b"bbb")
+
+        mock_model_client.inference.assert_not_called()
+        assert stt.utterances.qsize() == 1
+        assert not stt.speech_buffer
+
+    def test_utterances_are_transcribed_in_order(self, stt, mock_model_client):
+        # a new result for each call, as publishing empties it
+        mock_model_client.inference.side_effect = lambda _: {"output": "text"}
+        self._end_of_speech(stt, b"one", b"one")
+        self._end_of_speech(stt, b"two")
+        self._transcribe(stt)
+
+        heard = [c[0][0]["query"] for c in mock_model_client.inference.call_args_list]
+        assert heard == [b"oneone", b"two"]
+        assert stt.publishers_dict["out"].publish.call_count == 2
+
+    def test_speech_during_a_transcription_is_kept(self, stt, mock_model_client):
+        def transcribe(_):
+            # the audio callback buffers the next utterance meanwhile
+            stt.speech_buffer.append(b"second")
+            return {"output": "first"}
+
+        mock_model_client.inference.side_effect = transcribe
+        self._end_of_speech(stt, b"first")
+        self._transcribe(stt)
+
+        assert mock_model_client.inference.call_args[0][0]["query"] == b"first"
+        assert list(stt.speech_buffer) == [b"second"]
+
+    def test_no_speech_is_not_transcribed(self, stt):
+        self._end_of_speech(stt)
+
+        assert stt.utterances.empty()
+
+    def test_streamed_speech_is_sent_from_the_listening_thread(self, stt):
+        stt.config.stream = True
+        stt._execution_step = MagicMock()
+        buffer = stt.speech_buffer
+        self._end_of_speech(stt, b"aaa")
+
+        assert stt._execution_step.call_args_list == [
+            call(speech=buffer),
+            call(speech=[b"\r\n"]),
+        ]
+        assert not stt.speech_buffer
+        assert stt.utterances.empty()
 
 
 class TestWakeWordSpotter:
