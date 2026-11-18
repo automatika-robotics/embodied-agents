@@ -9,7 +9,14 @@ import msgpack
 from ..clients.model_base import ModelClient
 from agents.clients import RoboMLWSClient
 from ..config import SpeechToTextConfig
-from ..ros import Audio, String, StreamingString, Topic
+from ..ros import (
+    VOICE_SIGNALS_TOPIC,
+    Audio,
+    String,
+    StreamingString,
+    Topic,
+    VoiceSignal,
+)
 from ..utils import (
     validate_func_args,
     VADStatus,
@@ -24,7 +31,7 @@ from .component_base import ComponentRunType
 
 class SpeechToText(ModelComponent):
     """
-    This component takes in audio input and outputs a text representation of the audio using Speech-to-Text models (e.g. Whisper).
+    This component takes in audio input and outputs a text representation of the audio using Speech-to-Text models (e.g. Whisper). With VAD enabled, the start of the user's speech is published as a `VoiceSignal` message on the `voice_signals` topic.
 
     :param inputs: The input topics for the STT.
         This should be a list of Topic objects, limited to Audio type.
@@ -113,6 +120,8 @@ class SpeechToText(ModelComponent):
             )
 
         self.model_client = model_client
+        self._turn = 0  # id of the last turn heard
+        self._signals = None  # publisher of voice signals
 
         super().__init__(
             inputs,
@@ -123,7 +132,6 @@ class SpeechToText(ModelComponent):
             component_name,
             **kwargs,
         )
-        self._turn = 0  # id of the last turn heard
 
     def custom_on_configure(self):
         """Custom configuration"""
@@ -206,6 +214,12 @@ class SpeechToText(ModelComponent):
                 )
                 self.transcription_thread.start()
 
+            # topic for publishing signal when the user starts speaking
+            topic = Topic(name=VOICE_SIGNALS_TOPIC, msg_type="VoiceSignal")
+            self._signals = self.create_publisher(
+                topic.ros_msg_type, topic.name, topic.qos_profile.to_ros()
+            )
+
             # start listening thread
             self.listening_thread = threading.Thread(
                 target=self._process_audio, daemon=True
@@ -222,6 +236,9 @@ class SpeechToText(ModelComponent):
             if not self.config.stream:
                 self.utterances.put(None)
                 self.transcription_thread.join()
+            if self._signals:
+                self.destroy_publisher(self._signals)
+                self._signals = None
 
         # Deactivate component
         super().custom_on_deactivate()
@@ -288,6 +305,7 @@ class SpeechToText(ModelComponent):
                 if detected := self.wake_word.process(np_frames):
                     self.get_logger().debug(f"Wake phrase detected: {detected}")
                     self.wake_word_triggered = True
+                    self._signal_user_started()
             if self.wake_word_triggered:
                 self.speech_buffer.append(indata)
 
@@ -354,6 +372,8 @@ class SpeechToText(ModelComponent):
         if vad_output is VADStatus.START:
             self.get_logger().debug("Speech started")
             self._turn += 1
+            if not self.config.enable_wakeword:
+                self._signal_user_started()
         elif vad_output is VADStatus.ONGOING:
             self.get_logger().debug("Speech ongoing")
         elif vad_output is VADStatus.END:
@@ -376,6 +396,17 @@ class SpeechToText(ModelComponent):
                     speech = self.speech_buffer
                     self.speech_buffer = deque(maxlen=speech.maxlen)
                     self.utterances.put((speech, self._turn, self.get_ros_time()))
+
+    def _signal_user_started(self) -> None:
+        """Publish that the user started speaking"""
+        if self._signals:
+            self._signals.publish(
+                VoiceSignal.convert(
+                    VoiceSignal.USER_STARTED,
+                    turn_id=self._turn,
+                    stamp=self.get_ros_time(),
+                )
+            )
 
     def _transcribe_utterances(self) -> None:
         """Transcribes the utterances that ended, one at a time and in order"""

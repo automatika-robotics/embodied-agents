@@ -7,6 +7,7 @@ import time
 from collections import deque
 
 import pytest
+from builtin_interfaces.msg import Time
 from unittest.mock import MagicMock, call, patch
 
 from agents.config import SpeechToTextConfig
@@ -170,8 +171,10 @@ class TestSTTEndOfSpeech:
             component_name="test_stt_end_of_speech",
         )
         mock_component_internals(comp)
+        comp.get_ros_time = MagicMock(return_value=Time(sec=5))
         comp.speech_buffer = deque(maxlen=10)
         comp.utterances = queue.Queue()
+        comp._signals = MagicMock()
         return comp
 
     @staticmethod
@@ -264,6 +267,73 @@ class TestSTTEndOfSpeech:
         assert stt.utterances.empty()
 
 
+class TestSTTStartOfSpeech:
+    """The signal that the user started speaking"""
+
+    @pytest.fixture
+    def stt(self, rclpy_init, mock_model_client):
+        audio = Topic(name="audio", msg_type="Audio")
+        comp = SpeechToText(
+            inputs=[audio],
+            outputs=[Topic(name="text", msg_type="String")],
+            model_client=mock_model_client,
+            config=SpeechToTextConfig(enable_vad=True),
+            trigger=audio,
+            component_name="test_stt_start_of_speech",
+        )
+        mock_component_internals(comp)
+        comp.get_ros_time = MagicMock(return_value=Time(sec=5))
+        comp._signals = MagicMock()
+        comp._turn = 7
+        return comp
+
+    @staticmethod
+    def _signals_sent(stt):
+        return [c[0][0] for c in stt._signals.publish.call_args_list]
+
+    def test_the_start_of_speech_is_signalled_with_its_turn(self, stt):
+        stt._SpeechToText__process_vad_output(VADStatus.START)
+
+        (signal,) = self._signals_sent(stt)
+        assert signal.kind == VoiceSignal.USER_STARTED
+        assert signal.turn_id == 8
+        assert signal.header.stamp == Time(sec=5)
+
+    def test_the_end_of_speech_is_not_signalled(self, stt):
+        stt.speech_buffer = deque(maxlen=10)
+        stt._SpeechToText__process_vad_output(VADStatus.ONGOING)
+        stt._SpeechToText__process_vad_output(VADStatus.END)
+
+        assert self._signals_sent(stt) == []
+
+    def test_with_a_wake_word_the_phrase_starts_the_turn(self, stt):
+        stt.config.enable_wakeword = True
+        stt.vad_iterator = MagicMock(return_value=None)
+        stt.wake_word = MagicMock()
+        stt.wake_word_triggered = False
+        stt.speech_buffer = deque(maxlen=10)
+        stt.queue = queue.Queue()
+        block = bytes(2 * stt.config._block_size)
+
+        def hear(phrase):
+            stt.wake_word.process.return_value = phrase
+            with patch.dict(sys.modules, {"pyaudio": MagicMock()}):
+                stt._SpeechToText__stream_callback(
+                    block, stt.config._block_size, None, 0
+                )
+
+        # speech that is not for the robot
+        stt._SpeechToText__process_vad_output(VADStatus.START)
+        hear(None)
+        assert self._signals_sent(stt) == []
+
+        hear("hey robot")
+        hear(None)
+        (signal,) = self._signals_sent(stt)
+        assert signal.kind == VoiceSignal.USER_STARTED
+        assert signal.turn_id == 8
+
+
 class TestSTTTurns:
     """The ids given to the user's turns"""
 
@@ -324,6 +394,8 @@ class TestSTTDeactivation:
         stt.event = threading.Event()
         stt.queue = queue.Queue()
         stt.utterances = queue.Queue()
+        stt._signals = signals = MagicMock()
+        stt.destroy_publisher = MagicMock()
 
         # a device that reports when the listening thread has opened it
         opened = threading.Event()
@@ -353,6 +425,8 @@ class TestSTTDeactivation:
         assert not deactivation.is_alive()
         assert not stt.listening_thread.is_alive()
         assert not stt.transcription_thread.is_alive()
+        stt.destroy_publisher.assert_called_once_with(signals)
+        assert stt._signals is None
 
 
 class TestWakeWordSpotter:
