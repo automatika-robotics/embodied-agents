@@ -1,6 +1,7 @@
 from typing import Any, Union, Optional, List, Dict, Tuple
 import queue
 import threading
+import time
 import numpy as np
 from collections import deque
 
@@ -8,7 +9,7 @@ import msgpack
 from ..clients.model_base import ModelClient
 from agents.clients import RoboMLWSClient
 from ..config import SpeechToTextConfig
-from ..ros import Audio, String, Topic
+from ..ros import Audio, String, StreamingString, Topic
 from ..utils import (
     validate_func_args,
     VADStatus,
@@ -29,7 +30,9 @@ class SpeechToText(ModelComponent):
         This should be a list of Topic objects, limited to Audio type.
     :type inputs: list[Topic]
     :param outputs: The output topics for the STT.
-        This should be a list of Topic objects, String type is handled automatically.
+        This should be a list of Topic objects, String and StreamingString types are
+        handled automatically. A StreamingString carries the id of the user's turn and
+        the time its speech ended.
     :type outputs: list[Topic]
     :param model_client: The model client for the STT.
         This should be an instance of ModelClient. Optional if ``enable_local_model`` is set to True in the config.
@@ -88,7 +91,7 @@ class SpeechToText(ModelComponent):
     ):
         self.config: SpeechToTextConfig = config or SpeechToTextConfig()
         self.allowed_inputs = {"Required": [Audio]}
-        self.handled_outputs = [String]
+        self.handled_outputs = [String, StreamingString]
 
         if isinstance(trigger, float):
             raise TypeError(
@@ -120,6 +123,7 @@ class SpeechToText(ModelComponent):
             component_name,
             **kwargs,
         )
+        self._turn = 0  # id of the last turn heard
 
     def custom_on_configure(self):
         """Custom configuration"""
@@ -131,9 +135,8 @@ class SpeechToText(ModelComponent):
 
     def custom_on_activate(self):
         """Custom activation"""
-        # NOTE: Custom activate to ensure creation of separate thread if VAD is enabled
-        # happens after activation as VAD starts sending received voice to execution
-        # step right away
+        # Start turn ids  from the clock, so they do not repeat after a restart
+        self._turn = int(time.time())
 
         # Activate component
         super().custom_on_activate()
@@ -350,6 +353,7 @@ class SpeechToText(ModelComponent):
         """Process VAD Status"""
         if vad_output is VADStatus.START:
             self.get_logger().debug("Speech started")
+            self._turn += 1
         elif vad_output is VADStatus.ONGOING:
             self.get_logger().debug("Speech ongoing")
         elif vad_output is VADStatus.END:
@@ -371,12 +375,13 @@ class SpeechToText(ModelComponent):
                     # Hand the speech over with a new buffer for the next speech
                     speech = self.speech_buffer
                     self.speech_buffer = deque(maxlen=speech.maxlen)
-                    self.utterances.put(speech)
+                    self.utterances.put((speech, self._turn, self.get_ros_time()))
 
     def _transcribe_utterances(self) -> None:
         """Transcribes the utterances that ended, one at a time and in order"""
-        while (speech := self.utterances.get()) is not None:
-            self._execution_step(speech=speech)
+        while (utterance := self.utterances.get()) is not None:
+            speech, turn, ended = utterance
+            self._execution_step(speech=speech, turn_id=turn, stamp=ended)
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""
@@ -446,6 +451,9 @@ class SpeechToText(ModelComponent):
             trigger := kwargs.get("topic")
         ):
             self.get_logger().debug(f"Received trigger on topic {trigger.name}")
+            # Increase turn id as audio from a topic is a turn of its own
+            self._turn += 1
+            kwargs["turn_id"] = self._turn
         else:
             return None
 
@@ -459,11 +467,12 @@ class SpeechToText(ModelComponent):
         result = self._call_inference(inference_input)
         if result:
             # publish inference result
-            self._publish(result)
+            self._publish(
+                result, turn_id=kwargs.get("turn_id", 0), stamp=kwargs.get("stamp")
+            )
 
     def _warmup(self):
         """Warm up and stat check"""
-        import time
         from pathlib import Path
 
         with open(

@@ -3,6 +3,7 @@
 import queue
 import sys
 import threading
+import time
 from collections import deque
 
 import pytest
@@ -174,6 +175,10 @@ class TestSTTEndOfSpeech:
         return comp
 
     @staticmethod
+    def _start_of_speech(stt):
+        stt._SpeechToText__process_vad_output(VADStatus.START)
+
+    @staticmethod
     def _end_of_speech(stt, *blocks):
         stt.speech_buffer.extend(blocks)
         stt._SpeechToText__process_vad_output(VADStatus.END)
@@ -215,6 +220,31 @@ class TestSTTEndOfSpeech:
         assert mock_model_client.inference.call_args[0][0]["query"] == b"first"
         assert list(stt.speech_buffer) == [b"second"]
 
+    def test_a_transcript_carries_its_turn_and_the_end_of_its_speech(self, stt):
+        stt._turn = 7
+        self._start_of_speech(stt)
+        self._end_of_speech(stt, b"aaa")
+        self._transcribe(stt)
+
+        stt.publishers_dict["out"].publish.assert_called_once_with(
+            "test", turn_id=8, stamp=stt.get_ros_time.return_value
+        )
+
+    def test_a_turn_keeps_its_id_when_the_next_one_has_started(
+        self, stt, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": "text"}
+        stt._turn = 7
+        self._start_of_speech(stt)
+        self._end_of_speech(stt, b"one")
+        # the user speaks again before the first utterance is transcribed
+        self._start_of_speech(stt)
+        self._end_of_speech(stt, b"two")
+        self._transcribe(stt)
+
+        published = stt.publishers_dict["out"].publish.call_args_list
+        assert [c.kwargs["turn_id"] for c in published] == [8, 9]
+
     def test_no_speech_is_not_transcribed(self, stt):
         self._end_of_speech(stt)
 
@@ -232,6 +262,49 @@ class TestSTTEndOfSpeech:
         ]
         assert not stt.speech_buffer
         assert stt.utterances.empty()
+
+
+class TestSTTTurns:
+    """The ids given to the user's turns"""
+
+    @pytest.fixture
+    def stt(self, rclpy_init, mock_model_client):
+        audio = Topic(name="audio", msg_type="Audio")
+        text = Topic(name="text", msg_type="StreamingString")
+        comp = SpeechToText(
+            inputs=[audio],
+            outputs=[text],
+            model_client=mock_model_client,
+            config=SpeechToTextConfig(),
+            trigger=audio,
+            component_name="test_stt_turns",
+        )
+        mock_component_internals(comp)
+        return comp
+
+    def test_a_streaming_string_output_is_handled(self, stt):
+        stt._validate_output_topics()
+
+    def test_turn_ids_go_on_from_the_clock(self, stt):
+        with patch.object(ModelComponent, "custom_on_activate"):
+            stt.custom_on_activate()
+
+        assert abs(stt._turn - time.time()) < 5
+
+    def test_audio_from_a_topic_is_a_turn_of_its_own(self, stt, mock_model_client):
+        mock_model_client.inference.side_effect = lambda _: {"output": "text"}
+        audio = MagicMock()
+        audio.get_output.return_value = b"audio_bytes"
+        stt.trig_callbacks = {"audio": audio}
+        stt._turn = 7
+
+        trigger = Topic(name="audio", msg_type="Audio")
+        stt._execution_step(topic=trigger)
+        stt._execution_step(topic=trigger)
+
+        published = stt.publishers_dict["out"].publish.call_args_list
+        assert [c.kwargs["turn_id"] for c in published] == [8, 9]
+        assert published[0].kwargs["stamp"] is None
 
 
 class TestSTTDeactivation:
