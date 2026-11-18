@@ -1,16 +1,18 @@
 """Local TTS wrappers using sherpa-onnx and ptts."""
 
 import io
+import logging
 import queue
 import threading
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
 
-# Model families supported by sherpa-onnx and the bundle files that identify
-# them (first match wins).
+# Model families and the bundle files that identify them (first match wins).
+# Phonon runs on ptts, the others on sherpa-onnx.
 _MODEL_FAMILIES: Dict[str, Dict[str, Dict[str, List[str]]]] = {
     "supertonic": {
         "required": {
@@ -98,6 +100,14 @@ _MODEL_FAMILIES: Dict[str, Dict[str, Dict[str, List[str]]]] = {
             "dict_dir": ["dict"],
         },
     },
+    "phonon": {
+        "required": {
+            "config": ["config.json"],
+            "tokenizer": ["tokenizer.json"],
+            "weights": ["model*.gguf", "model.safetensors"],
+        },
+        "optional": {},
+    },
 }
 
 # Options that apply to sherpa-onnx's top-level OfflineTtsConfig
@@ -171,7 +181,7 @@ def detect_model_family(
             return family, resolved
 
     raise ValueError(
-        f"Could not detect a sherpa-onnx TTS model family from the contents of "
+        f"Could not detect a TTS model family from the contents of "
         f"'{model_path}'. Supported families: {sorted(_MODEL_FAMILIES)}. If the "
         f"bundle belongs to one of these families, force it by setting "
         f"local_model_options={{'{_MODEL_TYPE_KEY}': '<family>'}} in the config."
@@ -284,6 +294,14 @@ class LocalTTS:
         stream: bool = True,
         model_options: Optional[Dict] = None,
     ):
+        self.device = device
+        self.ncpu = ncpu
+        self.speaker_id = speaker_id
+        self.stream = stream
+        self._load_model(model_path, dict(model_options or {}))
+
+    def _load_model(self, model_path: str, options: Dict) -> None:
+        """Load the model with sherpa-onnx."""
         try:
             import sherpa_onnx
         except ImportError as e:
@@ -292,12 +310,6 @@ class LocalTTS:
                 "Install it with: pip install sherpa-onnx"
             ) from e
 
-        self.device = device
-        self.ncpu = ncpu
-        self.speaker_id = speaker_id
-        self.stream = stream
-
-        options = dict(model_options or {})
         model_type = options.pop(_MODEL_TYPE_KEY, None)
         # detect family
         family, file_fields = detect_model_family(model_path, model_type)
@@ -312,8 +324,8 @@ class LocalTTS:
         tts_config = sherpa_onnx.OfflineTtsConfig(
             model=sherpa_onnx.OfflineTtsModelConfig(
                 **{family: sub_config_cls(**{**file_fields, **sub_options})},
-                num_threads=ncpu,
-                provider="cuda" if device == "cuda" else "cpu",
+                num_threads=self.ncpu,
+                provider="cuda" if self.device == "cuda" else "cpu",
             ),
             **top_options,
         )
@@ -458,30 +470,20 @@ _PHONON_OPTIONS = {"quant": "q8", "lang": "en", "voice": None}
 
 # TODO: Revisit when sherpa-onnx can run these models with audio streamed as it
 # is made
-class LocalPhononTTS:
+class LocalPhononTTS(LocalTTS):
     """Local Text-to-Speech inference for Phonon models using ptts.
 
     The model runs on the CPU and gives its audio in chunks of 80 ms as it is
-    made.
+    made. ``speaker_id`` has no effect, and ``ncpu`` is set once per process
+    when the first model is loaded.
 
-    :param model_path: Path to the model directory, with its config, tokenizer,
-        weights and voices
-    :param ncpu: Number of CPU threads, set once per process when the first
-        model is loaded
-    :param stream: Yield audio chunks as they are synthesized instead of a
-        single WAV. Default True, matching the component's stream default
     :param model_options: 'quant', the format of the weights to load (default
         'q8'), 'lang', the language the text is normalized for (default 'en')
         and 'voice', the name of a voice (default is the one of the model)
     """
 
-    def __init__(
-        self,
-        model_path: str,
-        ncpu: int = 1,
-        stream: bool = True,
-        model_options: Optional[Dict] = None,
-    ):
+    def _load_model(self, model_path: str, options: Dict) -> None:
+        """Load the model with ptts."""
         try:
             import ptts
         except ImportError as e:
@@ -490,41 +492,36 @@ class LocalPhononTTS:
                 "Install it with: pip install ptts"
             ) from e
 
-        options = {**_PHONON_OPTIONS, **(model_options or {})}
+        if self.device != "cpu":
+            logging.getLogger("local_tts").warning(
+                f"Phonon models run on the CPU, device '{self.device}' is ignored."
+            )
+
+        options.pop(_MODEL_TYPE_KEY, None)
         if unknown := set(options) - set(_PHONON_OPTIONS):
             raise ValueError(
                 f"Unknown local_model_options {sorted(unknown)} for a Phonon "
                 f"model. Valid options: {sorted(_PHONON_OPTIONS)}."
             )
+        options = {**_PHONON_OPTIONS, **options}
 
-        self.stream = stream
         self._voice = options["voice"]
-        ptts.set_num_threads(ncpu)
+        ptts.set_num_threads(self.ncpu)
         self._tts = ptts.TTS(model_path, quant=options["quant"], lang=options["lang"])
+        self.model_family = "phonon"
 
-    def __call__(self, inference_input: Dict, stream: bool = False) -> Dict:
-        """Run TTS inference.
-
-        :param inference_input: Dict with 'query' (text string)
-        :param stream: Stream audio chunks (passed by the component from
-            config.stream when truthy; the constructor value is the fallback)
-        :returns: Dict with 'output' (WAV bytes, or a generator of WAV-chunk
-            bytes when streaming is enabled)
-        """
-        text = inference_input["query"]
-        text = text.strip() if text else ""
-        if not text:
-            return {"output": b""}
-
-        if stream or self.stream:
-            return {"output": self._generate_stream(text)}
-
-        samples = self._tts.synth(text, voice=self._voice)
-        return {"output": LocalTTS._samples_to_wav(samples, self._tts.sample_rate)}
+    def _generate(self, text: str, callback=None):
+        """Generate the audio of a text in one piece."""
+        return SimpleNamespace(
+            samples=self._tts.synth(text, voice=self._voice),
+            sample_rate=self._tts.sample_rate,
+        )
 
     def _generate_stream(self, text: str) -> Generator[bytes, None, None]:
-        """Yield WAV-encoded audio chunks as the model synthesizes them."""
+        """Yield WAV-encoded audio chunks as the model synthesizes them.
+
+        Synthesis stops when the generator is closed before its end.
+        """
         with self._tts.stream(text, voice=self._voice) as audio:
-            # run till generator exhausted
             for chunk in audio:
-                yield LocalTTS._samples_to_wav(chunk, audio.sample_rate)
+                yield self._samples_to_wav(chunk, audio.sample_rate)

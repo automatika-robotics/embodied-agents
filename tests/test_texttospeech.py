@@ -441,6 +441,62 @@ class TestTTSPlayback:
         assert speaker._signals is None
 
 
+class TestTTSLocalModel:
+    """The wrapper a local TextToSpeech loads for the files of its model"""
+
+    @staticmethod
+    def _deployed(model_dir, **config):
+        """Gives the wrapper classes after a local model was deployed."""
+        text = Topic(name="text", msg_type="String")
+        comp = TextToSpeech(
+            inputs=[text],
+            outputs=[Topic(name="audio", msg_type="Audio")],
+            config=TextToSpeechConfig(
+                enable_local_model=True, local_model_path=str(model_dir), **config
+            ),
+            trigger=text,
+            component_name="test_tts_local_model",
+        )
+        with (
+            patch("agents.utils.local_tts.LocalTTS") as sherpa,
+            patch("agents.utils.local_tts.LocalPhononTTS") as phonon,
+        ):
+            comp._deploy_local_model()
+        return sherpa, phonon
+
+    def test_a_phonon_model_runs_on_ptts(self, rclpy_init, tmp_path):
+        for name in ("config.json", "tokenizer.json", "model.q8.gguf"):
+            (tmp_path / name).touch()
+        sherpa, phonon = self._deployed(
+            tmp_path, ncpu_local_model=2, local_model_options={"voice": "Easton"}
+        )
+
+        phonon.assert_called_once_with(
+            model_path=str(tmp_path),
+            device="cuda",
+            ncpu=2,
+            speaker_id=0,
+            stream=True,
+            model_options={"voice": "Easton"},
+        )
+        sherpa.assert_not_called()
+
+    def test_any_other_model_runs_on_sherpa_onnx(self, rclpy_init, tmp_path):
+        for name in ("model.onnx", "voices.bin", "tokens.txt"):
+            (tmp_path / name).touch()
+        sherpa, phonon = self._deployed(tmp_path, device_local_model="cpu")
+
+        sherpa.assert_called_once_with(
+            model_path=str(tmp_path),
+            device="cpu",
+            ncpu=1,
+            speaker_id=0,
+            stream=True,
+            model_options={},
+        )
+        phonon.assert_not_called()
+
+
 class TestLocalTTSModelDetection:
     """Family detection from bundle contents — pure filesystem, no sherpa."""
 
@@ -454,6 +510,16 @@ class TestLocalTTSModelDetection:
             else:
                 (bundle / name).touch()
         return str(bundle)
+
+    def test_phonon_detected(self, tmp_path):
+        from agents.utils.local_tts import detect_model_family
+
+        bundle = self._make_bundle(
+            tmp_path, ["config.json", "tokenizer.json", "model.q8.gguf"]
+        )
+        family, fields = detect_model_family(bundle)
+        assert family == "phonon"
+        assert fields["weights"].endswith("model.q8.gguf")
 
     def test_pocket_detected(self, tmp_path):
         from agents.utils.local_tts import detect_model_family

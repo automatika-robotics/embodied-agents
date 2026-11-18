@@ -158,12 +158,29 @@ class TestLocalPhononTTS:
             model_options={"quant": "q4k", "lang": "none", "voice": "Easton"},
         )
         tts._tts.synth.return_value = np.zeros(100, dtype=np.float32)
-        tts({"query": "Hello"})
+        tts({"query": "Hello."})
 
         mock_ptts.TTS.assert_called_once_with(
             "/models/phonon", quant="q4k", lang="none"
         )
-        tts._tts.synth.assert_called_once_with("Hello", voice="Easton")
+        tts._tts.synth.assert_called_once_with("Hello.", voice="Easton")
+
+    def test_the_family_can_be_forced(self, mock_ptts):
+        self._load(model_options={"model_type": "phonon"})
+
+        mock_ptts.TTS.assert_called_once_with("/models/phonon", quant="q8", lang="en")
+
+    def test_another_device_than_the_cpu_warns(self, mock_ptts):
+        with patch("agents.utils.local_tts.logging") as logging:
+            warning = logging.getLogger.return_value.warning
+            self._load(device="cpu")
+            warning.assert_not_called()
+
+            self._load(device="cuda")
+            assert "device 'cuda' is ignored" in warning.call_args.args[0]
+
+        # the model is loaded all the same
+        assert mock_ptts.TTS.call_count == 2
 
     def test_an_unknown_option_raises(self, mock_ptts):
         with pytest.raises(ValueError, match="speed"):
@@ -178,11 +195,10 @@ class TestLocalPhononTTS:
         tts = self._load(stream=False)
         tts._tts.synth.return_value = np.zeros(2400, dtype=np.float32)
 
-        result = tts({"query": " Hello world "})
+        result = tts({"query": " Hello world. "})
 
         assert result["output"][:4] == b"RIFF"
-        # the text is spoken as it is, this model needs no full stop at its end
-        tts._tts.synth.assert_called_once_with("Hello world", voice=None)
+        tts._tts.synth.assert_called_once_with("Hello world.", voice=None)
 
     def test_empty_text(self, mock_ptts):
         tts = self._load()
@@ -195,11 +211,11 @@ class TestLocalPhononTTS:
         stream = FakePhononStream([np.zeros(1920, dtype=np.float32)] * 3)
         tts._tts.stream.return_value = stream
 
-        chunks = list(tts({"query": "Hello"})["output"])
+        chunks = list(tts({"query": "Hello."})["output"])
 
         assert len(chunks) == 3
         assert all(chunk[:4] == b"RIFF" for chunk in chunks)
-        tts._tts.stream.assert_called_once_with("Hello", voice=None)
+        tts._tts.stream.assert_called_once_with("Hello.", voice=None)
         assert stream.closed
 
     def test_synthesis_stops_when_the_stream_is_closed(self, mock_ptts):

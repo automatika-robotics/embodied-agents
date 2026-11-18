@@ -199,23 +199,30 @@ class TextToSpeech(ModelComponent):
         """Deploy local TTS model on demand."""
         if self.local_model is not None:
             return  # already deployed
-        from ..utils.local_tts import LocalTTS
+        from ..utils.local_tts import LocalPhononTTS, LocalTTS, detect_model_family
 
-        self.local_model = LocalTTS(
-            model_path=load_model_repo(
-                "local_tts",
-                self.config.local_model_path
-                or default_local_model(
-                    "tts",
-                    self.config.device_local_model,
-                    logger_name=self.node_name,
-                ),
+        model_path = load_model_repo(
+            "local_tts",
+            self.config.local_model_path
+            or default_local_model(
+                "tts",
+                self.config.device_local_model,
+                logger_name=self.node_name,
             ),
+        )
+        options = self.config.local_model_options
+        wrapper = (
+            LocalPhononTTS
+            if detect_model_family(model_path, options.get("model_type"))[0] == "phonon"
+            else LocalTTS
+        )
+        self.local_model = wrapper(
+            model_path=model_path,
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
             speaker_id=self.config.speaker_id,
             stream=self.config.stream,
-            model_options=self.config.local_model_options,
+            model_options=options,
         )
         self.inference_params = self.config.get_inference_params()
 
