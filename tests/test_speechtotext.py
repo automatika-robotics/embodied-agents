@@ -2,6 +2,7 @@
 
 import queue
 import sys
+import threading
 from collections import deque
 
 import pytest
@@ -10,6 +11,7 @@ from unittest.mock import MagicMock, call, patch
 from agents.config import SpeechToTextConfig
 from agents.ros import Action, Topic, VoiceSignal
 from agents.utils import VADStatus
+from agents.components.model_component import ModelComponent
 from agents.components.speechtotext import SpeechToText
 from tests.conftest import mock_component_internals
 
@@ -230,6 +232,54 @@ class TestSTTEndOfSpeech:
         ]
         assert not stt.speech_buffer
         assert stt.utterances.empty()
+
+
+class TestSTTDeactivation:
+    def test_deactivation_does_not_wait_for_a_sound(
+        self, rclpy_init, mock_model_client
+    ):
+        audio = Topic(name="audio", msg_type="Audio")
+        stt = SpeechToText(
+            inputs=[audio],
+            outputs=[Topic(name="text", msg_type="String")],
+            model_client=mock_model_client,
+            config=SpeechToTextConfig(enable_vad=True),
+            trigger=audio,
+            component_name="test_stt_deactivation",
+        )
+        mock_component_internals(stt)
+        stt.event = threading.Event()
+        stt.queue = queue.Queue()
+        stt.utterances = queue.Queue()
+
+        # a device that reports when the listening thread has opened it
+        opened = threading.Event()
+        pyaudio = MagicMock()
+        pyaudio.PyAudio.return_value.open.side_effect = lambda **_: (
+            opened.set() or MagicMock()
+        )
+        with patch.dict(sys.modules, {"pyaudio": pyaudio}):
+            stt.listening_thread = threading.Thread(
+                target=stt._process_audio, daemon=True
+            )
+            stt.transcription_thread = threading.Thread(
+                target=stt._transcribe_utterances, daemon=True
+            )
+            stt.listening_thread.start()
+            stt.transcription_thread.start()
+            assert opened.wait(timeout=2)
+
+            # nobody speaks, so the VAD reports nothing
+            with patch.object(ModelComponent, "custom_on_deactivate"):
+                deactivation = threading.Thread(
+                    target=stt.custom_on_deactivate, daemon=True
+                )
+                deactivation.start()
+                deactivation.join(timeout=2)
+
+        assert not deactivation.is_alive()
+        assert not stt.listening_thread.is_alive()
+        assert not stt.transcription_thread.is_alive()
 
 
 class TestWakeWordSpotter:

@@ -213,6 +213,7 @@ class SpeechToText(ModelComponent):
         # If VAD is enabled, stop the listening stream thread
         if self.config.enable_vad:
             self.event.set()
+            self.queue.put(None)  # wake the listening thread
             if self.listening_thread:
                 self.listening_thread.join()
             if not self.config.stream:
