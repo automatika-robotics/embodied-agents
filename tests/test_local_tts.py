@@ -1,9 +1,9 @@
-"""Tests for LocalTTS wrapper — no ROS needed."""
+"""Tests for the local TTS wrappers — no ROS needed."""
 
 import sys
 import pytest
 import numpy as np
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 
 @pytest.fixture
@@ -106,3 +106,110 @@ class TestLocalTTSStreaming:
         chunks = list(result["output"])
         assert len(chunks) == 2
         assert all(chunk[:4] == b"RIFF" for chunk in chunks)
+
+
+@pytest.fixture
+def mock_ptts():
+    """Mock ptts before LocalPhononTTS imports it."""
+    mock = MagicMock()
+    mock.TTS.return_value.sample_rate = 24000
+    with patch.dict(sys.modules, {"ptts": mock}):
+        yield mock
+
+
+class FakePhononStream:
+    """What ptts gives for a text being synthesized: a context of audio chunks"""
+
+    sample_rate = 24000
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.closed = True
+
+    def __iter__(self):
+        return iter(self.chunks)
+
+
+class TestLocalPhononTTS:
+    @staticmethod
+    def _load(**kwargs):
+        from agents.utils.local_tts import LocalPhononTTS
+
+        return LocalPhononTTS("/models/phonon", **kwargs)
+
+    def test_the_model_is_loaded_with_the_default_options(self, mock_ptts):
+        self._load(ncpu=2)
+
+        # the threads are set before the model is loaded
+        assert mock_ptts.mock_calls[:2] == [
+            call.set_num_threads(2),
+            call.TTS("/models/phonon", quant="q8", lang="en"),
+        ]
+
+    def test_options_are_passed_on(self, mock_ptts):
+        tts = self._load(
+            stream=False,
+            model_options={"quant": "q4k", "lang": "none", "voice": "Easton"},
+        )
+        tts._tts.synth.return_value = np.zeros(100, dtype=np.float32)
+        tts({"query": "Hello"})
+
+        mock_ptts.TTS.assert_called_once_with(
+            "/models/phonon", quant="q4k", lang="none"
+        )
+        tts._tts.synth.assert_called_once_with("Hello", voice="Easton")
+
+    def test_an_unknown_option_raises(self, mock_ptts):
+        with pytest.raises(ValueError, match="speed"):
+            self._load(model_options={"speed": 2})
+
+    def test_a_missing_ptts_raises(self):
+        with patch.dict(sys.modules, {"ptts": None}):
+            with pytest.raises(ImportError, match="pip install ptts"):
+                self._load()
+
+    def test_with_text(self, mock_ptts):
+        tts = self._load(stream=False)
+        tts._tts.synth.return_value = np.zeros(2400, dtype=np.float32)
+
+        result = tts({"query": " Hello world "})
+
+        assert result["output"][:4] == b"RIFF"
+        # the text is spoken as it is, this model needs no full stop at its end
+        tts._tts.synth.assert_called_once_with("Hello world", voice=None)
+
+    def test_empty_text(self, mock_ptts):
+        tts = self._load()
+
+        assert tts({"query": ""})["output"] == b""
+        tts._tts.stream.assert_not_called()
+
+    def test_stream_yields_wav_chunks(self, mock_ptts):
+        tts = self._load()
+        stream = FakePhononStream([np.zeros(1920, dtype=np.float32)] * 3)
+        tts._tts.stream.return_value = stream
+
+        chunks = list(tts({"query": "Hello"})["output"])
+
+        assert len(chunks) == 3
+        assert all(chunk[:4] == b"RIFF" for chunk in chunks)
+        tts._tts.stream.assert_called_once_with("Hello", voice=None)
+        assert stream.closed
+
+    def test_synthesis_stops_when_the_stream_is_closed(self, mock_ptts):
+        tts = self._load()
+        stream = FakePhononStream([np.zeros(1920, dtype=np.float32)] * 3)
+        tts._tts.stream.return_value = stream
+
+        chunks = tts({"query": "Hello"})["output"]
+        next(chunks)
+        assert not stream.closed
+        chunks.close()
+
+        assert stream.closed
