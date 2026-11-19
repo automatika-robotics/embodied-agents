@@ -65,6 +65,7 @@ class VADIterator:
         threshold: float = 0.5,
         sample_rate: int = 16000,
         min_silence_duration_ms: int = 1000,
+        pause_duration_ms: int = 200,
         speech_pad_ms: int = 30,
         ncpu: int = 1,
         device: str = "cpu",
@@ -89,12 +90,14 @@ class VADIterator:
         self._context = np.zeros((1, 64), dtype=np.float32)
 
         self.min_silence_samples = sample_rate * min_silence_duration_ms / 1000
+        self.pause_samples = sample_rate * pause_duration_ms / 1000
         self.speech_pad_samples = sample_rate * speech_pad_ms / 1000
 
         self.reset_states()
 
     def reset_states(self):
         self.triggered = False
+        self.paused = False
         self.speech_end = 0
         self.current_sample = 0
 
@@ -121,12 +124,20 @@ class VADIterator:
             if not self.triggered:
                 self.triggered = True
                 return VADStatus.START
+            if self.paused:
+                self.paused = False
+                return VADStatus.RESUME
 
         elif (speech_prob < self.threshold - 0.15) and self.triggered:
-            if self.current_sample - self.speech_end < self.min_silence_samples:
-                return VADStatus.ONGOING
-            self.triggered = False
-            return VADStatus.END
+            silence = self.current_sample - self.speech_end
+            if silence >= self.min_silence_samples:
+                self.triggered = self.paused = False
+                return VADStatus.END
+            # when the silence reaches its length, report a pause
+            if silence >= self.pause_samples and not self.paused:
+                self.paused = True
+                return VADStatus.PAUSE
+            return VADStatus.ONGOING
 
         return None
 

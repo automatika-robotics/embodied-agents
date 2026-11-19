@@ -161,6 +161,7 @@ class SpeechToText(ModelComponent):
                 threshold=self.config.vad_threshold,
                 sample_rate=self.config._sample_rate,
                 min_silence_duration_ms=self.config.min_silence_duration_ms,
+                pause_duration_ms=self.config.pause_duration_ms,
                 speech_pad_ms=self.config.speech_pad_ms,
                 ncpu=self.config.ncpu_vad,
                 device=self.config.device_vad,
@@ -219,6 +220,7 @@ class SpeechToText(ModelComponent):
             else:
                 # start transcription on a different thread
                 self.utterances = queue.Queue()
+                self.paused_speech = None  # the speech up to the user's last pause
                 self.transcription_thread = threading.Thread(
                     target=self._transcribe_utterances, daemon=True
                 )
@@ -393,6 +395,14 @@ class SpeechToText(ModelComponent):
                 self._signal_user_started()
         elif vad_output is VADStatus.ONGOING:
             self.get_logger().debug("Speech ongoing")
+        elif vad_output is VADStatus.PAUSE:
+            # start transcription at a pause (in case the turn ends there)
+            if self.speech_buffer and not self.config.stream:
+                self.paused_speech = self.speech_buffer.copy()
+                self.utterances.put((self.paused_speech, self._turn, None))
+        elif vad_output is VADStatus.RESUME:
+            # The user went on so ignore pause as turn includes more speech 
+            self.paused_speech = None
         elif vad_output is VADStatus.END:
             # Send audio when speech finishes
             self.get_logger().debug("Speech ended")
@@ -412,7 +422,13 @@ class SpeechToText(ModelComponent):
                     # Hand the speech over with a new buffer for the next speech
                     speech = self.speech_buffer
                     self.speech_buffer = deque(maxlen=speech.maxlen)
-                    self.utterances.put((speech, self._turn, self.get_ros_time()))
+                    # speech upto last pause if pause was a turn
+                    self.utterances.put((
+                        self.paused_speech or speech,
+                        self._turn,
+                        self.get_ros_time(),
+                    ))
+                    self.paused_speech = None
 
     def _signal_user_started(self) -> None:
         """Publish that the user started speaking"""
@@ -426,10 +442,18 @@ class SpeechToText(ModelComponent):
             )
 
     def _transcribe_utterances(self) -> None:
-        """Transcribes the utterances that ended, one at a time and in order"""
+        """Transcribes the user's speech at a pause and at the end of a turn, one at
+        a time and in order, and publishes the transcript when the turn has ended"""
+        heard, transcript = None, None
         while (utterance := self.utterances.get()) is not None:
             speech, turn, ended = utterance
-            self._execution_step(speech=speech, turn_id=turn, stamp=ended)
+            # Speech that was transcribed at its pause is not transcribed again
+            if speech is not heard:
+                heard, transcript = speech, None
+                if inference_input := self._create_input(speech=speech):
+                    transcript = self._call_inference(inference_input)
+            if ended and transcript:
+                self._publish(transcript, turn_id=turn, stamp=ended)
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""

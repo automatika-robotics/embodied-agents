@@ -1084,10 +1084,17 @@ class SpeechToTextConfig(ModelComponentConfig):
                           Defaults to 0.5.
     :type vad_threshold: float
 
-    :param min_silence_duration_ms: Minimum silence duration (ms) before it's treated as a pause.
+    :param min_silence_duration_ms: Silence (ms) after which the user's turn is taken as over.
                                     Only used if `enable_vad` is True.
                                     Defaults to 500.
     :type min_silence_duration_ms: int
+
+    :param pause_duration_ms: Silence (ms) after which the user's speech is transcribed,
+                              so that its text is ready if their turn ends there.
+                              Only used if `enable_vad` is True and if shorter than
+                              `min_silence_duration_ms`.
+                              Defaults to 200.
+    :type pause_duration_ms: int
 
     :param speech_pad_ms: Audio (ms) kept from before the detected start of speech, so that
                           its first sounds are not lost. Only used if `enable_vad` is True
@@ -1217,6 +1224,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     )
     wakeword_phrase: Union[str, List[str]] = field(default="ok robot")
     min_silence_duration_ms: int = field(default=500)
+    pause_duration_ms: int = field(default=200)
     speech_pad_ms: int = field(default=320)
     speech_buffer_max_len: int = field(default=30000)
     stream: bool = field(default=False)

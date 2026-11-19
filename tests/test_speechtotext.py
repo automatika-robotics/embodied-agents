@@ -175,12 +175,18 @@ class TestSTTEndOfSpeech:
         comp.get_ros_time = MagicMock(return_value=Time(sec=5))
         comp.speech_buffer = deque(maxlen=10)
         comp.utterances = queue.Queue()
+        comp.paused_speech = None
         comp._signals = MagicMock()
         return comp
 
     @staticmethod
     def _start_of_speech(stt):
         stt._SpeechToText__process_vad_output(VADStatus.START)
+
+    @staticmethod
+    def _pause(stt, *blocks):
+        stt.speech_buffer.extend(blocks)
+        stt._SpeechToText__process_vad_output(VADStatus.PAUSE)
 
     @staticmethod
     def _end_of_speech(stt, *blocks):
@@ -250,9 +256,59 @@ class TestSTTEndOfSpeech:
         assert [c.kwargs["turn_id"] for c in published] == [8, 9]
 
     def test_no_speech_is_not_transcribed(self, stt):
+        self._pause(stt)
         self._end_of_speech(stt)
 
         assert stt.utterances.empty()
+
+    def test_speech_is_transcribed_at_a_pause(self, stt, mock_model_client):
+        self._pause(stt, b"aaa", b"bbb")
+        self._transcribe(stt)
+
+        assert mock_model_client.inference.call_args[0][0]["query"] == b"aaabbb"
+        # its transcript waits for the end of the turn
+        stt.publishers_dict["out"].publish.assert_not_called()
+
+    def test_a_turn_that_ends_at_a_pause_is_not_transcribed_again(
+        self, stt, mock_model_client
+    ):
+        stt._turn = 8
+        self._pause(stt, b"aaa")
+        self._end_of_speech(stt, b"quiet")
+        self._transcribe(stt)
+
+        mock_model_client.inference.assert_called_once()
+        assert mock_model_client.inference.call_args[0][0]["query"] == b"aaa"
+        stt.publishers_dict["out"].publish.assert_called_once_with(
+            "test", turn_id=8, stamp=stt.get_ros_time.return_value
+        )
+
+    def test_speech_after_a_pause_is_transcribed_with_what_came_before(
+        self, stt, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": "text"}
+        self._pause(stt, b"one")
+        stt._SpeechToText__process_vad_output(VADStatus.RESUME)
+        self._pause(stt, b"two")
+        self._end_of_speech(stt)
+        self._transcribe(stt)
+
+        heard = [c[0][0]["query"] for c in mock_model_client.inference.call_args_list]
+        assert heard == [b"one", b"onetwo"]
+        stt.publishers_dict["out"].publish.assert_called_once()
+
+    def test_a_turn_that_ends_after_more_speech_is_transcribed_whole(
+        self, stt, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": "text"}
+        self._pause(stt, b"one")
+        stt._SpeechToText__process_vad_output(VADStatus.RESUME)
+        self._end_of_speech(stt, b"two")
+        self._transcribe(stt)
+
+        heard = [c[0][0]["query"] for c in mock_model_client.inference.call_args_list]
+        assert heard == [b"one", b"onetwo"]
+        stt.publishers_dict["out"].publish.assert_called_once()
 
     def test_streamed_speech_is_sent_from_the_listening_thread(self, stt):
         stt.config.stream = True
@@ -479,7 +535,7 @@ class TestVADIterator:
         pytest.importorskip("onnxruntime")
 
     @staticmethod
-    def _iterator(probabilities, min_silence_duration_ms=100):
+    def _iterator(probabilities, min_silence_duration_ms=100, pause_duration_ms=200):
         """A VADIterator on a model that gives these probabilities, one a block"""
         from agents.utils import voice
 
@@ -490,7 +546,9 @@ class TestVADIterator:
                 for probability in probabilities
             ]
             return voice.VADIterator(
-                "silero_vad.onnx", min_silence_duration_ms=min_silence_duration_ms
+                "silero_vad.onnx",
+                min_silence_duration_ms=min_silence_duration_ms,
+                pause_duration_ms=pause_duration_ms,
             )
 
     @staticmethod
@@ -537,6 +595,32 @@ class TestVADIterator:
         assert self._statuses(vad, 6) == [VADStatus.START, None, None, None, None, None]
         # the silence is still counted from the last block of speech
         assert self._statuses(vad, 1) == [VADStatus.END]
+
+    def test_a_pause_is_reported_once_before_the_end(self):
+        # 64 ms of silence are over with the second quiet block of 32 ms
+        vad = self._iterator([0.9, 0.1, 0.1, 0.1, 0.1], pause_duration_ms=64)
+
+        assert self._statuses(vad, 5) == [
+            VADStatus.START,
+            VADStatus.ONGOING,
+            VADStatus.PAUSE,
+            VADStatus.ONGOING,
+            VADStatus.END,
+        ]
+
+    def test_speech_after_a_pause_resumes_it(self):
+        vad = self._iterator([0.9, 0.1, 0.1, 0.9, 0.9, 0.1, 0.1], pause_duration_ms=64)
+
+        assert self._statuses(vad, 7) == [
+            VADStatus.START,
+            VADStatus.ONGOING,
+            VADStatus.PAUSE,
+            VADStatus.RESUME,
+            None,
+            VADStatus.ONGOING,
+            VADStatus.PAUSE,
+        ]
+        assert vad.triggered
 
     def test_the_model_gets_each_block_with_the_samples_before_it(self):
         vad = self._iterator([0.1, 0.1])
