@@ -4,6 +4,7 @@ import threading
 import time
 import numpy as np
 from collections import deque
+from math import ceil
 
 import msgpack
 from ..clients.model_base import ModelClient
@@ -194,6 +195,15 @@ class SpeechToText(ModelComponent):
                     device=self.config.device_wakeword,
                 )
                 self.wake_word_triggered = False
+            else:
+                # Buffer for audio just before the start of speech
+                self.lead_buffer = deque(
+                    maxlen=ceil(
+                        self.config._sample_rate
+                        * self.config.speech_pad_ms
+                        / (1000 * self.config._block_size)
+                    )
+                )
 
             # initialize response buffer used for output when streaming input
             if self.config.stream:
@@ -318,11 +328,18 @@ class SpeechToText(ModelComponent):
 
         # otherwise store speech when vad is triggered
         elif self.vad_iterator.triggered:
+            # The speech starts with the audio kept in lead buffer
+            self.speech_buffer.extend(self.lead_buffer)
+            self.lead_buffer.clear()
             self.speech_buffer.append(indata)
 
             # Send input if streaming enabled
             if self.config.stream and len(self.speech_buffer) >= self.min_chunk_size:
                 self._execution_step(speech=self.speech_buffer)
+
+        # or keep the last audio while nobody speaks
+        else:
+            self.lead_buffer.append(indata)
 
         # add vad status outputs to queue
         if vad_output:

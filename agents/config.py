@@ -1089,9 +1089,10 @@ class SpeechToTextConfig(ModelComponentConfig):
                                     Defaults to 500.
     :type min_silence_duration_ms: int
 
-    :param speech_pad_ms: Silence padding (ms) added to start and end of detected speech regions.
-                          Only used if `enable_vad` is True.
-                          Defaults to 30.
+    :param speech_pad_ms: Audio (ms) kept from before the detected start of speech, so that
+                          its first sounds are not lost. Only used if `enable_vad` is True
+                          and `enable_wakeword` is False.
+                          Defaults to 320.
     :type speech_pad_ms: int
 
     :param speech_buffer_max_len: Max length of speech buffer in ms.
@@ -1216,7 +1217,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     )
     wakeword_phrase: Union[str, List[str]] = field(default="ok robot")
     min_silence_duration_ms: int = field(default=500)
-    speech_pad_ms: int = field(default=30)
+    speech_pad_ms: int = field(default=320)
     speech_buffer_max_len: int = field(default=30000)
     stream: bool = field(default=False)
     min_chunk_size: int = field(default=2000, validator=base_validators.gt(500))

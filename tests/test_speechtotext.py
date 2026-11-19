@@ -307,6 +307,46 @@ class TestSTTStartOfSpeech:
 
         assert self._signals_sent(stt) == []
 
+    def test_the_audio_before_the_start_of_speech_is_kept(self, stt):
+        stt.vad_iterator = MagicMock()
+        stt.speech_buffer = deque(maxlen=10)
+        stt.lead_buffer = deque(maxlen=2)
+        stt.queue = queue.Queue()
+
+        def hear(sample, status=None, speaking=False):
+            stt.vad_iterator.return_value = status
+            stt.vad_iterator.triggered = speaking
+            block = bytes([sample]) * (2 * stt.config._block_size)
+            with patch.dict(sys.modules, {"pyaudio": MagicMock()}):
+                stt._SpeechToText__stream_callback(
+                    block, stt.config._block_size, None, 0
+                )
+            return block
+
+        quiet = [hear(sample) for sample in (1, 2, 3)]
+        start = hear(4, VADStatus.START, speaking=True)
+        speech = hear(5, speaking=True)
+
+        # the last blocks from before the start come first
+        assert list(stt.speech_buffer) == [*quiet[1:], start, speech]
+        # and are not given to the next speech as well
+        assert not stt.lead_buffer
+
+    def test_the_length_of_the_audio_kept_follows_the_setting(self, stt):
+        stt.config.speech_pad_ms = 100
+        stt.create_publisher = MagicMock()
+
+        with (
+            patch.object(ModelComponent, "custom_on_activate"),
+            patch.dict(sys.modules, {"agents.utils.voice": MagicMock()}),
+            patch("agents.components.speechtotext.load_model"),
+            patch("agents.components.speechtotext.threading"),
+        ):
+            stt.custom_on_activate()
+
+        # 100 ms in blocks of 32 ms, rounded up
+        assert stt.lead_buffer.maxlen == 4
+
     def test_with_a_wake_word_the_phrase_starts_the_turn(self, stt):
         stt.config.enable_wakeword = True
         stt.vad_iterator = MagicMock(return_value=None)
