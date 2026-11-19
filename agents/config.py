@@ -958,7 +958,7 @@ class TextToSpeechConfig(ModelComponentConfig):
     :type stream_to_port: Optional[int]
     :param buffer_size: Size of the buffer for playing audio on device. Only effective if play_on_device is True (default: 20).
     :type buffer_size: int
-    :param block_size: Size of the audio block to be read for playing audio on device. Only effective if play_on_device is True (default: 4096).
+    :param block_size: Size of the audio block to be read for playing audio on device. Only effective if play_on_device is True (default: 1024).
     :type block_size: int
     :param thread_shutdown_timeout: Seconds without audio after which the playback thread is shut down and the audio device is released. When not set, both are kept for as long as the component is active, so that a reply does not wait for the device to be opened. Only effective if play_on_device is True (default: None).
     :type thread_shutdown_timeout: Optional[int]
@@ -994,7 +994,7 @@ class TextToSpeechConfig(ModelComponentConfig):
     stream_to_ip: Optional[str] = field(default=None)
     stream_to_port: Optional[int] = field(default=None)
     buffer_size: int = field(default=20)
-    block_size: int = field(default=4096)
+    block_size: int = field(default=1024)
     thread_shutdown_timeout: Optional[int] = field(default=None)
     stream: bool = field(default=True)
     _get_bytes: bool = field(default=False, alias="_get_bytes")
