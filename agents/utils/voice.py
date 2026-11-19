@@ -85,6 +85,8 @@ class VADIterator:
 
         # State variable required by vad model
         self._state = np.zeros((2, 1, 128)).astype("float32")
+        # The model takes each block with the 64 samples before it (at 16 kHz)
+        self._context = np.zeros((1, 64), dtype=np.float32)
 
         self.min_silence_samples = sample_rate * min_silence_duration_ms / 1000
         self.speech_pad_samples = sample_rate * speech_pad_ms / 1000
@@ -93,47 +95,38 @@ class VADIterator:
 
     def reset_states(self):
         self.triggered = False
-        self.temp_end = 0
+        self.speech_end = 0
         self.current_sample = 0
 
     def __call__(self, x_np_32: np.ndarray) -> Optional[VADStatus]:
         """
-        x: np.ndarray dtype:int16
-            audio chunks
+        :param x_np_32: A block of 32 ms of audio (512 samples at 16 kHz), as
+            int16-scale float32 samples
         """
-        chunks = np.array_split(x_np_32, 2)
-        speech_probs = []
-        for chunk in chunks:
-            window_size_samples = chunk.shape[0]
-            self.current_sample += window_size_samples
+        block = np.concatenate([self._context, x_np_32[None,] / 32768], axis=1)
+        self._context = block[:, -self._context.shape[1] :]
+        self.current_sample += x_np_32.shape[0]
 
-            ort_inputs = {
-                "input": chunk[None,] / 32768,
-                "state": self._state,
-                "sr": self.sample_rate,
-            }
+        ort_inputs = {
+            "input": block,
+            "state": self._state,
+            "sr": self.sample_rate,
+        }
+        out, self._state = self.model.run(None, ort_inputs)
+        speech_prob = out.squeeze()
 
-            out, self._state = self.model.run(None, ort_inputs)
-            speech_probs.append(out.squeeze())
+        if speech_prob >= self.threshold:
+            # Silence is counted from the end of the last block of speech
+            self.speech_end = self.current_sample
+            if not self.triggered:
+                self.triggered = True
+                return VADStatus.START
 
-        speech_prob = np.mean(speech_probs)
-
-        if (speech_prob >= self.threshold) and self.temp_end:
-            self.temp_end = 0
-
-        if (speech_prob >= self.threshold) and not self.triggered:
-            self.triggered = True
-            return VADStatus.START
-
-        if (speech_prob < self.threshold - 0.15) and self.triggered:
-            if not self.temp_end:
-                self.temp_end = self.current_sample
-            if self.current_sample - self.temp_end < self.min_silence_samples:
+        elif (speech_prob < self.threshold - 0.15) and self.triggered:
+            if self.current_sample - self.speech_end < self.min_silence_samples:
                 return VADStatus.ONGOING
-            else:
-                self.temp_end = 0
-                self.triggered = False
-                return VADStatus.END
+            self.triggered = False
+            return VADStatus.END
 
         return None
 

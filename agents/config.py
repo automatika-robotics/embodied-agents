@@ -1086,7 +1086,7 @@ class SpeechToTextConfig(ModelComponentConfig):
 
     :param min_silence_duration_ms: Minimum silence duration (ms) before it's treated as a pause.
                                     Only used if `enable_vad` is True.
-                                    Defaults to 300.
+                                    Defaults to 500.
     :type min_silence_duration_ms: int
 
     :param speech_pad_ms: Silence padding (ms) added to start and end of detected speech regions.
@@ -1235,7 +1235,7 @@ class SpeechToTextConfig(ModelComponentConfig):
         default="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2#sha256=f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
     )
     _sample_rate: int = field(default=16000, alias="_sample_rate")
-    _block_size: int = field(default=1280, alias="_block_size")
+    _block_size: int = field(default=512, alias="_block_size")
     _vad_filter: bool = field(init=False, alias="_vad_filter")
     _word_timestamps: bool = field(init=False, alias="_word_timestamps")
 

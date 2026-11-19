@@ -6,6 +6,7 @@ import threading
 import time
 from collections import deque
 
+import numpy as np
 import pytest
 from builtin_interfaces.msg import Time
 from unittest.mock import MagicMock, call, patch
@@ -427,6 +428,90 @@ class TestSTTDeactivation:
         assert not stt.transcription_thread.is_alive()
         stt.destroy_publisher.assert_called_once_with(signals)
         assert stt._signals is None
+
+
+class TestVADIterator:
+    """Start and end of speech from the probabilities the model gives."""
+
+    @pytest.fixture(autouse=True)
+    def _needs_onnxruntime(self):
+        # importing agents.utils.voice pulls in onnxruntime (VAD) at module level
+        pytest.importorskip("onnxruntime")
+
+    @staticmethod
+    def _iterator(probabilities, min_silence_duration_ms=100):
+        """A VADIterator on a model that gives these probabilities, one a block"""
+        from agents.utils import voice
+
+        state = np.zeros((2, 1, 128), dtype=np.float32)
+        with patch.object(voice.ort, "InferenceSession") as session:
+            session.return_value.run.side_effect = [
+                (np.array([[probability]], dtype=np.float32), state)
+                for probability in probabilities
+            ]
+            return voice.VADIterator(
+                "silero_vad.onnx", min_silence_duration_ms=min_silence_duration_ms
+            )
+
+    @staticmethod
+    def _statuses(vad, blocks):
+        """What the iterator gives for that many blocks of 32 ms"""
+        return [vad(np.zeros(512, dtype=np.float32)) for _ in range(blocks)]
+
+    def test_speech_starts_at_its_first_block(self):
+        vad = self._iterator([0.1, 0.6, 0.9])
+
+        assert self._statuses(vad, 3) == [None, VADStatus.START, None]
+        assert vad.triggered
+
+    def test_speech_ends_after_the_silence_since_its_last_block(self):
+        # 100 ms of silence are over with the fourth quiet block of 32 ms
+        vad = self._iterator([0.9, 0.1, 0.1, 0.1, 0.1])
+
+        assert self._statuses(vad, 5) == [
+            VADStatus.START,
+            VADStatus.ONGOING,
+            VADStatus.ONGOING,
+            VADStatus.ONGOING,
+            VADStatus.END,
+        ]
+        assert not vad.triggered
+
+    def test_speech_in_the_silence_starts_the_count_again(self):
+        vad = self._iterator([0.9, 0.1, 0.1, 0.9, 0.1, 0.1, 0.1, 0.1])
+
+        assert self._statuses(vad, 8) == [
+            VADStatus.START,
+            VADStatus.ONGOING,
+            VADStatus.ONGOING,
+            None,
+            VADStatus.ONGOING,
+            VADStatus.ONGOING,
+            VADStatus.ONGOING,
+            VADStatus.END,
+        ]
+
+    def test_a_block_that_is_neither_speech_nor_silence_does_not_end_it(self):
+        vad = self._iterator([0.9, 0.4, 0.4, 0.4, 0.4, 0.4, 0.1])
+
+        assert self._statuses(vad, 6) == [VADStatus.START, None, None, None, None, None]
+        # the silence is still counted from the last block of speech
+        assert self._statuses(vad, 1) == [VADStatus.END]
+
+    def test_the_model_gets_each_block_with_the_samples_before_it(self):
+        vad = self._iterator([0.1, 0.1])
+        first = np.arange(512, dtype=np.float32)
+        second = np.arange(512, 1024, dtype=np.float32)
+
+        vad(first)
+        vad(second)
+
+        blocks = [made.args[1]["input"] for made in vad.model.run.call_args_list]
+        assert [block.shape for block in blocks] == [(1, 576), (1, 576)]
+        assert not blocks[0][0, :64].any()
+        np.testing.assert_allclose(blocks[0][0, 64:], first / 32768)
+        np.testing.assert_allclose(blocks[1][0, :64], first[-64:] / 32768)
+        np.testing.assert_allclose(blocks[1][0, 64:], second / 32768)
 
 
 class TestWakeWordSpotter:
