@@ -5,6 +5,7 @@ import logging
 import queue
 import threading
 import wave
+from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Dict, Generator, List, Optional, Tuple, Union
@@ -473,9 +474,9 @@ _PHONON_OPTIONS = {"quant": "q8", "lang": "en", "voice": None}
 class LocalPhononTTS(LocalTTS):
     """Local Text-to-Speech inference for Phonon models using ptts.
 
-    The model runs on the CPU and gives its audio in chunks of 80 ms as it is
-    made. ``speaker_id`` has no effect, and ``ncpu`` is set once per process
-    when the first model is loaded.
+    The model runs on the CPU and gives its audio in chunks as it is made, of
+    80 ms at first and longer after. ``speaker_id`` has no effect, and ``ncpu``
+    is set once per process when the first model is loaded.
 
     :param model_options: 'quant', the format of the weights to load (default
         'q8'), 'lang', the language the text is normalized for (default 'en')
@@ -523,5 +524,9 @@ class LocalPhononTTS(LocalTTS):
         Synthesis stops when the generator is closed before its end.
         """
         with self._tts.stream(text, voice=self._voice) as audio:
-            for chunk in audio:
+            chunks = iter(audio)
+            # The first two chunks are given as one
+            start = np.concatenate(list(islice(chunks, 2)))
+            yield self._samples_to_wav(start, audio.sample_rate)
+            for chunk in chunks:
                 yield self._samples_to_wav(chunk, audio.sample_rate)

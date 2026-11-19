@@ -1,6 +1,8 @@
 """Tests for the local TTS wrappers — no ROS needed."""
 
+import io
 import sys
+import wave
 import pytest
 import numpy as np
 from unittest.mock import MagicMock, call, patch
@@ -121,6 +123,12 @@ def mock_ptts():
         yield mock
 
 
+def _frames(wav: bytes) -> int:
+    """Frames of audio in a WAV file"""
+    with wave.open(io.BytesIO(wav)) as f:
+        return f.getnframes()
+
+
 class FakePhononStream:
     """What ptts gives for a text being synthesized: a context of audio chunks"""
 
@@ -217,7 +225,7 @@ class TestLocalPhononTTS:
 
         chunks = list(tts({"query": "Hello."})["output"])
 
-        assert len(chunks) == 3
+        assert len(chunks) == 2
         assert all(chunk[:4] == b"RIFF" for chunk in chunks)
         tts._tts.stream.assert_called_once_with("Hello.", voice=None)
         assert stream.closed
@@ -233,3 +241,14 @@ class TestLocalPhononTTS:
         chunks.close()
 
         assert stream.closed
+
+    def test_stream_gives_the_first_two_chunks_as_one(self, mock_ptts):
+        tts = self._load()
+        sizes = [1920, 1920, 7680, 19200]
+        tts._tts.stream.return_value = FakePhononStream([
+            np.zeros(size, dtype=np.float32) for size in sizes
+        ])
+
+        chunks = list(tts({"query": "Hello."})["output"])
+
+        assert [_frames(chunk) for chunk in chunks] == [3840, 7680, 19200]
