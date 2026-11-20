@@ -1096,6 +1096,19 @@ class SpeechToTextConfig(ModelComponentConfig):
                               Defaults to 200.
     :type pause_duration_ms: int
 
+    :param enable_turn_detection: Ask a turn model at each pause whether the user is done
+                                  speaking. A turn it takes as unfinished ends only after
+                                  `max_silence_duration_ms` of silence.
+                                  Only used if `enable_vad` is True and `stream` is False.
+                                  Defaults to False.
+    :type enable_turn_detection: bool
+
+    :param max_silence_duration_ms: Silence (ms) after which the user's turn is taken as
+                                    over even if the turn model takes it as unfinished.
+                                    Only used if `enable_turn_detection` is True.
+                                    Defaults to 3000.
+    :type max_silence_duration_ms: int
+
     :param speech_pad_ms: Audio (ms) kept from before the detected start of speech, so that
                           its first sounds are not lost. Only used if `enable_vad` is True
                           and `enable_wakeword` is False.
@@ -1168,6 +1181,10 @@ class SpeechToTextConfig(ModelComponentConfig):
                            default does. Defaults to the Silero VAD model.
     :type vad_model_path: str
 
+    :param turn_model_path: Path or URL to the turn detection ONNX model, checked like
+                            `vad_model_path`. Defaults to the Smart Turn v3.2 CPU model.
+    :type turn_model_path: str
+
     :param wakeword_model_path: Source of the sherpa-onnx keyword spotting bundle:
                                 a model archive URL (.tar.bz2/.tar.gz), a HuggingFace
                                 repository ID, or a local directory. Defaults to the
@@ -1225,6 +1242,8 @@ class SpeechToTextConfig(ModelComponentConfig):
     wakeword_phrase: Union[str, List[str]] = field(default="ok robot")
     min_silence_duration_ms: int = field(default=500)
     pause_duration_ms: int = field(default=200)
+    enable_turn_detection: bool = field(default=False)
+    max_silence_duration_ms: int = field(default=3000)
     speech_pad_ms: int = field(default=320)
     speech_buffer_max_len: int = field(default=30000)
     stream: bool = field(default=False)
@@ -1239,6 +1258,9 @@ class SpeechToTextConfig(ModelComponentConfig):
     ncpu_wakeword: int = field(default=1)
     vad_model_path: str = field(
         default="https://raw.githubusercontent.com/snakers4/silero-vad/bfdc0193023f121ea5b3cc7b176dbed570a68a59/src/silero_vad/data/silero_vad.onnx#sha256=1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+    )
+    turn_model_path: str = field(
+        default="https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx#sha256=2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
     )
     wakeword_model_path: str = field(
         default="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2#sha256=f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"

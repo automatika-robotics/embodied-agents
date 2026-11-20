@@ -162,6 +162,10 @@ class SpeechToText(ModelComponent):
                 sample_rate=self.config._sample_rate,
                 min_silence_duration_ms=self.config.min_silence_duration_ms,
                 pause_duration_ms=self.config.pause_duration_ms,
+                # with turn model, short silnces are turn checked
+                max_silence_duration_ms=self.config.max_silence_duration_ms
+                if self.config.enable_turn_detection and not self.config.stream
+                else None,
                 speech_pad_ms=self.config.speech_pad_ms,
                 ncpu=self.config.ncpu_vad,
                 device=self.config.device_vad,
@@ -221,6 +225,13 @@ class SpeechToText(ModelComponent):
                 # start transcription on a different thread
                 self.utterances = queue.Queue()
                 self.paused_speech = None  # the speech up to the user's last pause
+                self.turn_detector = None
+                if self.config.enable_turn_detection:
+                    from ..utils.voice import TurnDetector
+
+                    self.turn_detector = TurnDetector(
+                        load_model("smart_turn", self.config.turn_model_path)
+                    )
                 self.transcription_thread = threading.Thread(
                     target=self._transcribe_utterances, daemon=True
                 )
@@ -400,8 +411,9 @@ class SpeechToText(ModelComponent):
             if self.speech_buffer and not self.config.stream:
                 self.paused_speech = self.speech_buffer.copy()
                 self.utterances.put((self.paused_speech, self._turn, None))
+                self._detect_turn_end(self.paused_speech)
         elif vad_output is VADStatus.RESUME:
-            # The user went on so ignore pause as turn includes more speech 
+            # The user went on so ignore pause as turn includes more speech
             self.paused_speech = None
         elif vad_output is VADStatus.END:
             # Send audio when speech finishes
@@ -429,6 +441,16 @@ class SpeechToText(ModelComponent):
                         self.get_ros_time(),
                     ))
                     self.paused_speech = None
+
+    def _detect_turn_end(self, speech: deque) -> None:
+        """Ask the turn model whether the user's turn is over at this pause"""
+        if not self.turn_detector:
+            return
+        samples = np.frombuffer(b"".join(speech), dtype=np.int16)
+        over = self.turn_detector(samples.astype(np.float32))
+        # The user may have gone on speaking while the model ran
+        if over and self.vad_iterator.paused:
+            self.vad_iterator.turn_over = True
 
     def _signal_user_started(self) -> None:
         """Publish that the user started speaking"""

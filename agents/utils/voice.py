@@ -66,6 +66,7 @@ class VADIterator:
         sample_rate: int = 16000,
         min_silence_duration_ms: int = 1000,
         pause_duration_ms: int = 200,
+        max_silence_duration_ms: Optional[int] = None,
         speech_pad_ms: int = 30,
         ncpu: int = 1,
         device: str = "cpu",
@@ -91,6 +92,11 @@ class VADIterator:
 
         self.min_silence_samples = sample_rate * min_silence_duration_ms / 1000
         self.pause_samples = sample_rate * pause_duration_ms / 1000
+        # speech ends after max silence, or after min silence once turn detected
+        # Both are the same if no max silence is given
+        self.max_silence_samples = (
+            sample_rate * (max_silence_duration_ms or min_silence_duration_ms) / 1000
+        )
         self.speech_pad_samples = sample_rate * speech_pad_ms / 1000
 
         self.reset_states()
@@ -98,6 +104,7 @@ class VADIterator:
     def reset_states(self):
         self.triggered = False
         self.paused = False
+        self.turn_over = False
         self.speech_end = 0
         self.current_sample = 0
 
@@ -125,13 +132,15 @@ class VADIterator:
                 self.triggered = True
                 return VADStatus.START
             if self.paused:
-                self.paused = False
+                self.paused = self.turn_over = False
                 return VADStatus.RESUME
 
         elif (speech_prob < self.threshold - 0.15) and self.triggered:
             silence = self.current_sample - self.speech_end
-            if silence >= self.min_silence_samples:
-                self.triggered = self.paused = False
+            if silence >= (
+                self.min_silence_samples if self.turn_over else self.max_silence_samples
+            ):
+                self.triggered = self.paused = self.turn_over = False
                 return VADStatus.END
             # when the silence reaches its length, report a pause
             if silence >= self.pause_samples and not self.paused:
@@ -140,6 +149,57 @@ class VADIterator:
             return VADStatus.ONGOING
 
         return None
+
+
+class TurnDetector:
+    """Tells from the sound of the user's speech whether their turn is over, with
+    the Smart Turn model. Check out https://github.com/pipecat-ai/smart-turn
+    """
+
+    def __init__(self, model_path: str):
+        sessionOptions = ort.SessionOptions()
+        sessionOptions.intra_op_num_threads = 1
+        sessionOptions.inter_op_num_threads = 1
+        self.model = ort.InferenceSession(
+            model_path, sess_options=sessionOptions, providers=["CPUExecutionProvider"]
+        )
+
+        # The model takes the log-mel features of Whisper for 8 seconds at 16 kHz:
+        # 25 ms windows every 10 ms through 80 mel filters on the Slaney scale
+        self._samples = 8 * 16000
+        self._window = np.hanning(401)[:-1]
+        mel = np.linspace(0, 15 + 27 * np.log(8) / np.log(6.4), 82)
+        edges = np.where(
+            mel < 15, 200 * mel / 3, 1000 * np.exp(np.log(6.4) / 27 * (mel - 15))
+        )
+        slopes = edges[None, :] - np.linspace(0, 8000, 201)[:, None]
+        widths = np.diff(edges)
+        self._filters = np.maximum(
+            0, np.minimum(-slopes[:, :-2] / widths[:-1], slopes[:, 2:] / widths[1:])
+        ) * (2 / (edges[2:] - edges[:-2]))
+
+    def __call__(self, speech: np.ndarray) -> bool:
+        """
+        :param speech: The user's turn up to now at 16 kHz, as int16-scale
+            float32 samples
+        """
+        # The end of the speech, after silence if it is shorter than the model takes
+        audio = np.zeros(self._samples, dtype=np.float32)
+        speech = speech[-self._samples :] / 32768
+        audio[self._samples - len(speech) :] = speech
+        audio = (audio - audio.mean()) / np.sqrt(audio.var() + 1e-7)
+
+        frames = np.lib.stride_tricks.sliding_window_view(
+            np.pad(audio.astype(np.float64), 200, mode="reflect"), 400
+        )[:-1:160]
+        power = np.abs(np.fft.rfft(frames * self._window)) ** 2
+        features = np.log10(np.maximum(power @ self._filters, 1e-10))
+        features = (np.maximum(features, features.max() - 8) + 4) / 4
+
+        probability = self.model.run(
+            None, {"input_features": features.T[None].astype(np.float32)}
+        )[0]
+        return bool(np.asarray(probability).squeeze() > 0.5)
 
 
 class WakeWordSpotter:
