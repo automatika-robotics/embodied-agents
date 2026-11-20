@@ -17,12 +17,12 @@ from ..ros import (
     StreamingString,
     String,
     Topic,
-    VOICE_SIGNALS_TOPIC,
     VoiceSignal,
     component_action,
 )
 from ..utils import load_model_repo, validate_func_args
 from ..utils.local_models import default_local_model
+from ..utils.voice_signals import VoiceSignals
 from .component_base import ComponentRunType
 from .model_component import ModelComponent
 
@@ -132,7 +132,7 @@ class TextToSpeech(ModelComponent):
         self._turn = 0  # turn of the last text received
         self._stopped_turn = 0  # turn that was being spoken at the last stop
 
-        self._signals = None  # publisher of voice signals
+        self._signals: Optional[VoiceSignals] = None  # for sending voice signals
         self._reply_turn: Optional[int] = None  # turn of the reply being spoken
         self._reply_text = ""  # the part of that reply spoken so far
         self._reply_lock = threading.Lock()
@@ -168,10 +168,7 @@ class TextToSpeech(ModelComponent):
         streamed = isinstance(self.model_client, RoboMLWSClient) and self.config.stream
         # Only create the signals topic when playing on device
         if self.config.play_on_device and not (self.config.stream_to_ip or streamed):
-            topic = Topic(name=VOICE_SIGNALS_TOPIC, msg_type="VoiceSignal")
-            self._signals = self.create_publisher(
-                topic.ros_msg_type, topic.name, topic.qos_profile.to_ros()
-            )
+            self._signals = VoiceSignals(self)
 
         # Activate component
         super().custom_on_activate()
@@ -183,7 +180,7 @@ class TextToSpeech(ModelComponent):
         # Destroy the signals publisher
         with self._reply_lock:
             if self._signals:
-                self.destroy_publisher(self._signals)
+                self._signals.close()
                 self._signals = None
         self._texts.put(None)
 
@@ -246,15 +243,7 @@ class TextToSpeech(ModelComponent):
         :param text: For AGENT_STOPPED, the part of the reply that was spoken
         """
         if self._signals:
-            self._signals.publish(
-                VoiceSignal.convert(
-                    kind,
-                    turn_id=turn,
-                    text=text,
-                    complete=complete,
-                    stamp=self.get_clock().now().to_msg(),
-                )
-            )
+            self._signals.publish(kind, turn, complete, text)
 
     def _reply_stopped(self, complete: bool):
         """Signal that the reply being spoken stopped, if one was being spoken.

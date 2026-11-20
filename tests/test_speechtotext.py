@@ -12,10 +12,11 @@ from builtin_interfaces.msg import Time
 from unittest.mock import MagicMock, call, patch
 
 from agents.config import SpeechToTextConfig
-from agents.ros import Action, Topic, VoiceSignal
+from agents.ros import VOICE_SIGNALS_TOPIC, Action, Topic, VoiceSignal
 from agents.utils import VADStatus
 from agents.components.model_component import ModelComponent
 from agents.components.speechtotext import SpeechToText
+from agents.utils.voice_signals import VoiceSignals
 from tests.conftest import mock_component_internals
 
 
@@ -176,6 +177,7 @@ class TestSTTEndOfSpeech:
         comp.speech_buffer = deque(maxlen=10)
         comp.utterances = queue.Queue()
         comp.paused_speech = None
+        comp.turn_detector = None
         comp._signals = MagicMock()
         return comp
 
@@ -324,6 +326,69 @@ class TestSTTEndOfSpeech:
         assert stt.utterances.empty()
 
 
+class TestSTTTurnDetection:
+    """What the listener does with the turn model's answer at a pause"""
+
+    @pytest.fixture
+    def stt(self, rclpy_init, mock_model_client):
+        audio = Topic(name="audio", msg_type="Audio")
+        text = Topic(name="text", msg_type="String")
+        comp = SpeechToText(
+            inputs=[audio],
+            outputs=[text],
+            model_client=mock_model_client,
+            config=SpeechToTextConfig(enable_vad=True, enable_turn_detection=True),
+            trigger=audio,
+            component_name="test_stt_turn_detection",
+        )
+        mock_component_internals(comp)
+        comp.speech_buffer = deque([np.full(512, 3, dtype=np.int16).tobytes()])
+        comp.utterances = queue.Queue()
+        comp.paused_speech = None
+        comp.turn_detector = MagicMock(return_value=True)
+        comp.vad_iterator = MagicMock(paused=True, turn_over=False)
+        return comp
+
+    def test_activation_loads_the_model_and_sets_the_longer_silence(self, stt):
+        stt.create_publisher = MagicMock()
+        stt.create_subscription = MagicMock()
+        voice = MagicMock()
+
+        with (
+            patch.object(ModelComponent, "custom_on_activate"),
+            patch.dict(sys.modules, {"agents.utils.voice": voice}),
+            patch("agents.components.speechtotext.load_model") as load_model,
+            patch("agents.components.speechtotext.threading"),
+        ):
+            stt.custom_on_activate()
+
+        assert voice.VADIterator.call_args.kwargs["max_silence_duration_ms"] == 3000
+        load_model.assert_any_call("smart_turn", stt.config.turn_model_path)
+        voice.TurnDetector.assert_called_once_with(load_model.return_value)
+        assert stt.turn_detector is voice.TurnDetector.return_value
+
+    def test_the_model_is_asked_about_the_speech_up_to_the_pause(self, stt):
+        stt._SpeechToText__process_vad_output(VADStatus.PAUSE)
+
+        (speech,) = stt.turn_detector.call_args.args
+        np.testing.assert_array_equal(speech, np.full(512, 3, dtype=np.float32))
+        assert stt.vad_iterator.turn_over is True
+
+    def test_a_turn_the_model_takes_as_unfinished_is_left_to_the_silence(self, stt):
+        stt.turn_detector.return_value = False
+
+        stt._SpeechToText__process_vad_output(VADStatus.PAUSE)
+
+        assert stt.vad_iterator.turn_over is False
+
+    def test_the_answer_is_dropped_if_the_user_went_on_meanwhile(self, stt):
+        stt.vad_iterator.paused = False
+
+        stt._SpeechToText__process_vad_output(VADStatus.PAUSE)
+
+        assert stt.vad_iterator.turn_over is False
+
+
 class TestSTTStartOfSpeech:
     """The signal that the user started speaking"""
 
@@ -346,15 +411,13 @@ class TestSTTStartOfSpeech:
 
     @staticmethod
     def _signals_sent(stt):
-        return [c[0][0] for c in stt._signals.publish.call_args_list]
+        """The voice signals the listener sent, as (kind, turn)."""
+        return [c.args for c in stt._signals.publish.call_args_list]
 
     def test_the_start_of_speech_is_signalled_with_its_turn(self, stt):
         stt._SpeechToText__process_vad_output(VADStatus.START)
 
-        (signal,) = self._signals_sent(stt)
-        assert signal.kind == VoiceSignal.USER_STARTED
-        assert signal.turn_id == 8
-        assert signal.header.stamp == Time(sec=5)
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
 
     def test_the_end_of_speech_is_not_signalled(self, stt):
         stt.speech_buffer = deque(maxlen=10)
@@ -362,6 +425,34 @@ class TestSTTStartOfSpeech:
         stt._SpeechToText__process_vad_output(VADStatus.END)
 
         assert self._signals_sent(stt) == []
+
+    def test_speech_before_the_reply_starts_interrupts(self, stt):
+        stt.speech_buffer = deque([b"speech"], maxlen=10)
+        stt.utterances = queue.Queue()
+        stt.paused_speech = None
+        stt._SpeechToText__process_vad_output(VADStatus.END)
+        stt._SpeechToText__process_vad_output(VADStatus.START)
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+
+    def test_speech_while_the_reply_is_spoken_interrupts(self, stt):
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
+        stt._SpeechToText__process_vad_output(VADStatus.START)
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+
+    def test_speech_after_the_reply_does_not_interrupt(self, stt):
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STOPPED))
+        stt._SpeechToText__process_vad_output(VADStatus.START)
+
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
 
     def test_the_audio_before_the_start_of_speech_is_kept(self, stt):
         stt.vad_iterator = MagicMock()
@@ -391,6 +482,7 @@ class TestSTTStartOfSpeech:
     def test_the_length_of_the_audio_kept_follows_the_setting(self, stt):
         stt.config.speech_pad_ms = 100
         stt.create_publisher = MagicMock()
+        stt.create_subscription = MagicMock()
 
         with (
             patch.object(ModelComponent, "custom_on_activate"),
@@ -426,9 +518,7 @@ class TestSTTStartOfSpeech:
 
         hear("hey robot")
         hear(None)
-        (signal,) = self._signals_sent(stt)
-        assert signal.kind == VoiceSignal.USER_STARTED
-        assert signal.turn_id == 8
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
 
 
 class TestSTTTurns:
@@ -492,7 +582,6 @@ class TestSTTDeactivation:
         stt.queue = queue.Queue()
         stt.utterances = queue.Queue()
         stt._signals = signals = MagicMock()
-        stt.destroy_publisher = MagicMock()
 
         # a device that reports when the listening thread has opened it
         opened = threading.Event()
@@ -522,7 +611,7 @@ class TestSTTDeactivation:
         assert not deactivation.is_alive()
         assert not stt.listening_thread.is_alive()
         assert not stt.transcription_thread.is_alive()
-        stt.destroy_publisher.assert_called_once_with(signals)
+        signals.close.assert_called_once_with()
         assert stt._signals is None
 
 
@@ -535,7 +624,12 @@ class TestVADIterator:
         pytest.importorskip("onnxruntime")
 
     @staticmethod
-    def _iterator(probabilities, min_silence_duration_ms=100, pause_duration_ms=200):
+    def _iterator(
+        probabilities,
+        min_silence_duration_ms=100,
+        pause_duration_ms=200,
+        max_silence_duration_ms=None,
+    ):
         """A VADIterator on a model that gives these probabilities, one a block"""
         from agents.utils import voice
 
@@ -549,6 +643,7 @@ class TestVADIterator:
                 "silero_vad.onnx",
                 min_silence_duration_ms=min_silence_duration_ms,
                 pause_duration_ms=pause_duration_ms,
+                max_silence_duration_ms=max_silence_duration_ms,
             )
 
     @staticmethod
@@ -622,6 +717,42 @@ class TestVADIterator:
         ]
         assert vad.triggered
 
+    def test_speech_ends_at_the_longer_silence_until_the_turn_is_over(self):
+        vad = self._iterator(
+            [0.9, 0.1, 0.1, 0.1, 0.1],
+            min_silence_duration_ms=64,
+            pause_duration_ms=32,
+            max_silence_duration_ms=1000,
+        )
+
+        # the shorter silence passes without an end
+        assert self._statuses(vad, 4) == [
+            VADStatus.START,
+            VADStatus.PAUSE,
+            VADStatus.ONGOING,
+            VADStatus.ONGOING,
+        ]
+        vad.turn_over = True
+        assert self._statuses(vad, 1) == [VADStatus.END]
+        assert not vad.turn_over
+
+    def test_speech_after_a_pause_takes_back_that_the_turn_is_over(self):
+        vad = self._iterator(
+            [0.9, 0.1, 0.9, 0.1, 0.1, 0.1],
+            min_silence_duration_ms=64,
+            pause_duration_ms=32,
+            max_silence_duration_ms=1000,
+        )
+        assert self._statuses(vad, 2) == [VADStatus.START, VADStatus.PAUSE]
+        vad.turn_over = True
+
+        assert self._statuses(vad, 4) == [
+            VADStatus.RESUME,
+            VADStatus.PAUSE,
+            VADStatus.ONGOING,
+            VADStatus.ONGOING,
+        ]
+
     def test_the_model_gets_each_block_with_the_samples_before_it(self):
         vad = self._iterator([0.1, 0.1])
         first = np.arange(512, dtype=np.float32)
@@ -636,6 +767,57 @@ class TestVADIterator:
         np.testing.assert_allclose(blocks[0][0, 64:], first / 32768)
         np.testing.assert_allclose(blocks[1][0, :64], first[-64:] / 32768)
         np.testing.assert_allclose(blocks[1][0, 64:], second / 32768)
+
+
+class TestTurnDetector:
+    """Whether the turn is over, from the probability the model gives."""
+
+    @pytest.fixture(autouse=True)
+    def _needs_onnxruntime(self):
+        # importing agents.utils.voice pulls in onnxruntime (VAD) at module level
+        pytest.importorskip("onnxruntime")
+
+    @staticmethod
+    def _detector(probability):
+        """A TurnDetector on a model that gives this probability"""
+        from agents.utils import voice
+
+        with patch.object(voice.ort, "InferenceSession") as session:
+            session.return_value.run.return_value = [
+                np.array([[probability]], dtype=np.float32)
+            ]
+            return voice.TurnDetector("smart_turn.onnx")
+
+    def test_the_turn_is_over_above_half(self):
+        speech = np.zeros(16000, dtype=np.float32)
+
+        assert self._detector(0.9)(speech)
+        assert not self._detector(0.1)(speech)
+
+    def test_the_model_gets_the_end_of_the_speech_after_silence(self):
+        detector = self._detector(0.9)
+        tone = 8000 * np.sin(2 * np.pi * 440 * np.arange(2 * 16000) / 16000)
+
+        detector(tone.astype(np.float32))
+
+        features = detector.model.run.call_args.args[1]["input_features"]
+        # 80 mel bands for each 10 ms of 8 seconds
+        assert features.shape == (1, 80, 800) and features.dtype == np.float32
+        # the six seconds before the tone are silence, which is the lowest value
+        assert (features[0, :, :590] == features.min()).all()
+        assert (features[0, :, 610:].max(axis=0) > features.min()).all()
+
+    def test_longer_speech_is_cut_to_its_last_eight_seconds(self):
+        detector = self._detector(0.9)
+        speech = np.zeros(10 * 16000, dtype=np.float32)
+        # a tone that ends eight seconds before the end of the speech
+        speech[: 2 * 16000] = 8000 * np.sin(np.arange(2 * 16000))
+
+        detector(speech)
+
+        features = detector.model.run.call_args.args[1]["input_features"]
+        assert features.shape == (1, 80, 800)
+        assert (features[0, :, 10:] == features.min()).all()
 
 
 class TestWakeWordSpotter:
@@ -702,6 +884,46 @@ class TestLoadModelArchive:
         bundle = tmp_path / "kws"
         bundle.mkdir()
         assert load_model_archive("wakeword_kws", str(bundle)) == str(bundle)
+
+
+class TestVoiceSignals:
+    """The publisher and subscriber of voice signals that components share"""
+
+    @pytest.fixture
+    def node(self):
+        node = MagicMock()
+        node.get_clock.return_value.now.return_value.to_msg.return_value = Time(sec=5)
+        return node
+
+    def test_a_signal_is_published_with_the_time_of_the_node(self, node):
+        VoiceSignals(node).publish(
+            VoiceSignal.AGENT_STOPPED, 4, complete=False, text="I am on my"
+        )
+
+        (signal,) = [c.args[0] for c in node.create_publisher().publish.call_args_list]
+        assert (signal.kind, signal.turn_id) == (VoiceSignal.AGENT_STOPPED, 4)
+        assert (signal.text, signal.complete) == ("I am on my", False)
+        assert signal.header.stamp == Time(sec=5)
+
+    def test_the_signals_are_heard_only_with_a_callback(self, node):
+        VoiceSignals(node)
+        node.create_subscription.assert_not_called()
+
+        heard = MagicMock()
+        VoiceSignals(node, heard)
+        assert node.create_subscription.call_args.args[2] is heard
+        topics = [c.args[1] for c in node.create_publisher.call_args_list]
+        assert topics == [VOICE_SIGNALS_TOPIC] * 2
+        assert node.create_subscription.call_args.args[1] == VOICE_SIGNALS_TOPIC
+
+    def test_closing_destroys_what_was_created(self, node):
+        VoiceSignals(node).close()
+        node.destroy_publisher.assert_called_once_with(node.create_publisher())
+        node.destroy_subscription.assert_not_called()
+
+        signals = VoiceSignals(node, MagicMock())
+        signals.close()
+        node.destroy_subscription.assert_called_once_with(node.create_subscription())
 
 
 class TestVoiceSignalMessage:

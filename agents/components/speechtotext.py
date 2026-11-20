@@ -11,7 +11,6 @@ from ..clients.model_base import ModelClient
 from agents.clients import RoboMLWSClient
 from ..config import SpeechToTextConfig
 from ..ros import (
-    VOICE_SIGNALS_TOPIC,
     Audio,
     String,
     StreamingString,
@@ -26,6 +25,7 @@ from ..utils import (
     load_model_repo,
 )
 from ..utils.local_models import default_local_model
+from ..utils.voice_signals import VoiceSignals
 from .model_component import ModelComponent
 from .component_base import ComponentRunType
 
@@ -122,7 +122,8 @@ class SpeechToText(ModelComponent):
 
         self.model_client = model_client
         self._turn = 0  # id of the last turn heard
-        self._signals = None  # publisher of voice signals
+        self._signals: Optional[VoiceSignals] = None  # voice signals sent and heard
+        self._replying = False  # from the end of a turn until its reply stops
 
         super().__init__(
             inputs,
@@ -237,11 +238,9 @@ class SpeechToText(ModelComponent):
                 )
                 self.transcription_thread.start()
 
-            # topic for publishing signal when the user starts speaking
-            topic = Topic(name=VOICE_SIGNALS_TOPIC, msg_type="VoiceSignal")
-            self._signals = self.create_publisher(
-                topic.ros_msg_type, topic.name, topic.qos_profile.to_ros()
-            )
+            # for signalling when the user starts speaking and hearing when the
+            # agent reply starts and stops
+            self._signals = VoiceSignals(self, self._voice_signal_callback)
 
             # start listening thread
             self.listening_thread = threading.Thread(
@@ -260,7 +259,7 @@ class SpeechToText(ModelComponent):
                 self.utterances.put(None)
                 self.transcription_thread.join()
             if self._signals:
-                self.destroy_publisher(self._signals)
+                self._signals.close()
                 self._signals = None
 
         # Deactivate component
@@ -424,6 +423,7 @@ class SpeechToText(ModelComponent):
                 self.wake_word.reset()
             # Only send to STT if there is buffered speech
             if self.speech_buffer:
+                self._replying = True
                 if self.config.stream:
                     # Send again in case last segment was shorter than min_chunk_size
                     self._execution_step(speech=self.speech_buffer)
@@ -453,15 +453,20 @@ class SpeechToText(ModelComponent):
             self.vad_iterator.turn_over = True
 
     def _signal_user_started(self) -> None:
-        """Publish that the user started speaking"""
-        if self._signals:
-            self._signals.publish(
-                VoiceSignal.convert(
-                    VoiceSignal.USER_STARTED,
-                    turn_id=self._turn,
-                    stamp=self.get_ros_time(),
-                )
-            )
+        """Publish that the user started speaking, and that they interrupt if the
+        reply to their last turn is awaited or being spoken"""
+        if not self._signals:
+            return
+        self._signals.publish(VoiceSignal.USER_STARTED, self._turn)
+        if self._replying:
+            self._signals.publish(VoiceSignal.INTERRUPTED, self._turn)
+
+    def _voice_signal_callback(self, msg) -> None:
+        """Keep track of whether a reply is being spoken"""
+        if msg.kind == VoiceSignal.AGENT_STARTED:
+            self._replying = True
+        elif msg.kind == VoiceSignal.AGENT_STOPPED:
+            self._replying = False
 
     def _transcribe_utterances(self) -> None:
         """Transcribes the user's speech at a pause and at the end of a turn, one at
