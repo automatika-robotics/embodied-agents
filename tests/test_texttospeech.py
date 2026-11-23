@@ -229,7 +229,9 @@ class TestTTSPlayback:
         time.sleep(0.05)
         assert self._played(pyaudio) == 2
         assert speaker._playback_thread.is_alive()
-        assert pyaudio.PyAudio.return_value.open.call_count == 1
+        # the stream was replaced, which drops what the device had not played
+        stream.close.assert_called_once()
+        assert pyaudio.PyAudio.return_value.open.call_count == 2
         pyaudio.PyAudio.return_value.terminate.assert_not_called()
 
     def test_audio_still_being_made_for_a_stopped_text_is_not_played(
@@ -352,6 +354,20 @@ class TestTTSPlayback:
             speaker.custom_on_deactivate()
         assert _wait_for(lambda: not speaker._playback_thread.is_alive())
         pyaudio.PyAudio.return_value.terminate.assert_called_once()
+
+    def test_deactivating_while_audio_is_played_opens_no_new_stream(
+        self, speaker, pyaudio
+    ):
+        device_is_free = threading.Event()
+        stream = pyaudio.PyAudio.return_value.open.return_value
+        stream.write.side_effect = lambda _: device_is_free.wait(2)
+        speaker._play(_wav(seconds=1.0), speaker._stops)  # several blocks
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        with patch.object(ModelComponent, "custom_on_deactivate"):
+            speaker.custom_on_deactivate()
+        device_is_free.set()
+        assert _wait_for(lambda: not speaker._playback_thread.is_alive())
+        assert pyaudio.PyAudio.return_value.open.call_count == 1
 
     def test_a_text_is_spoken_after_a_restart_before_any_text(
         self, speaker, pyaudio, mock_model_client

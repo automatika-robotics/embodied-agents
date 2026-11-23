@@ -395,7 +395,6 @@ class TextToSpeech(ModelComponent):
         :param text: The text the audio starts to speak, empty for the rest of it
         :returns: Tuple of (stream, fmt) for reuse by the caller
         """
-        import pyaudio
         from soundfile import SoundFile
 
         with SoundFile(BytesIO(audio_bytes)) as f:
@@ -404,14 +403,7 @@ class TextToSpeech(ModelComponent):
                 if stream is not None:
                     stream.stop_stream()
                     stream.close()
-                stream = audio_interface.open(
-                    format=pyaudio.paFloat32,
-                    channels=f.channels,
-                    rate=f.samplerate,
-                    output=True,
-                    frames_per_buffer=self.config.block_size,
-                    output_device_index=self.config.device,
-                )
+                stream = self.__open_stream(audio_interface, new_fmt)
                 fmt = new_fmt
 
             # The first sound of a reply, unless playback was stopped since
@@ -427,11 +419,30 @@ class TextToSpeech(ModelComponent):
             for block in f.blocks(
                 self.config.block_size, dtype="float32", always_2d=True
             ):
-                if self._stop_event.is_set() or stops != self._stops:
+                if self._stop_event.is_set():
+                    break
+                if stops != self._stops:
+                    # Close the stream to drop the audio the device has not played
+                    stream.close()
+                    # Open a new one for the next reply
+                    stream = self.__open_stream(audio_interface, fmt)
                     break
                 stream.write(block.tobytes())
 
         return stream, fmt
+
+    def __open_stream(self, audio_interface, fmt):
+        """Open a PyAudio stream for playing audio of a sample rate and channels."""
+        import pyaudio
+
+        return audio_interface.open(
+            format=pyaudio.paFloat32,
+            channels=fmt[1],
+            rate=fmt[0],
+            output=True,
+            frames_per_buffer=self.config.block_size,
+            output_device_index=self.config.device,
+        )
 
     @staticmethod
     def __cleanup_audio(stream, audio_interface):
