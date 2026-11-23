@@ -130,7 +130,7 @@ class TextToSpeech(ModelComponent):
         self._thread_lock = threading.Lock()
         self._stops = 0  # times stop playback was called
         self._turn = 0  # turn of the last text received
-        self._stopped_turn = 0  # turn that was being spoken at the last stop
+        self._stopped_before = 0  # texts of turns before this one are dropped
 
         self._signals: Optional[VoiceSignals] = None  # for sending voice signals
         self._reply_turn: Optional[int] = None  # turn of the reply being spoken
@@ -168,7 +168,7 @@ class TextToSpeech(ModelComponent):
         streamed = isinstance(self.model_client, RoboMLWSClient) and self.config.stream
         # Only create the signals topic when playing on device
         if self.config.play_on_device and not (self.config.stream_to_ip or streamed):
-            self._signals = VoiceSignals(self)
+            self._signals = VoiceSignals(self, self._voice_signal_callback)
 
         # Activate component
         super().custom_on_activate()
@@ -513,11 +513,22 @@ class TextToSpeech(ModelComponent):
         Can be used to interrupt the audio playback through an event.
         """
         self.get_logger().info("Stop requested. Dropping the audio made so far.")
-        self._stops += 1
-        # Texts of the same turn that arrive are dropped
-        self._stopped_turn = self._turn
-        self._reply_stopped(complete=False)
+        self._stop(before=self._turn + 1)
         return True, "Playback stopped and pending audio cleared"
+
+    def _stop(self, before: int) -> None:
+        """Stop the audio being played and drop the audio and texts waiting.
+
+        :param before: Texts of turns before this one that still arrive are dropped
+        """
+        self._stops += 1
+        self._stopped_before = max(self._stopped_before, before)
+        self._reply_stopped(complete=False)
+
+    def _voice_signal_callback(self, msg) -> None:
+        """Stop speaking when the user interrupts"""
+        if msg.kind == VoiceSignal.INTERRUPTED:
+            self._stop(before=msg.turn_id)
 
     @component_action(
         description={
@@ -608,10 +619,10 @@ class TextToSpeech(ModelComponent):
         else:
             return None
 
-        # Drop text of a stopped turn
+        # Drop text of a turn that was stopped or interrupted
         msg = kwargs.get("msg")
         turn = getattr(msg, "turn_id", 0)
-        if turn and turn == self._stopped_turn:
+        if turn and turn < self._stopped_before:
             return
         self._turn = turn
 

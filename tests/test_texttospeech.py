@@ -137,6 +137,8 @@ class TestTTSPlayback:
         mock_component_internals(comp)
         comp.create_publisher = MagicMock()
         comp.destroy_publisher = MagicMock()
+        comp.create_subscription = MagicMock()
+        comp.destroy_subscription = MagicMock()
         comp.get_clock = MagicMock(return_value=Clock())
         with patch.object(ModelComponent, "custom_on_configure"):
             comp.custom_on_configure()
@@ -172,6 +174,13 @@ class TestTTSPlayback:
         callback.callback(StreamingString.convert(text, turn_id=turn_id, **streaming))
         speaker.trig_callbacks = {"text": callback}
         speaker._execution_step(topic=topic, msg=callback.msg)
+
+    @staticmethod
+    def _interrupt(speaker, turn_id):
+        """The listener signals that the user interrupts with a turn."""
+        speaker._voice_signal_callback(
+            VoiceSignal.convert(VoiceSignal.INTERRUPTED, turn_id=turn_id)
+        )
 
     @staticmethod
     def _restart(speaker):
@@ -307,6 +316,34 @@ class TestTTSPlayback:
             call.args[0]["query"] for call in mock_model_client.inference.call_args_list
         ]
         assert spoken == ["First sentence.", "A new answer."]
+
+    def test_an_interruption_stops_the_reply(self, speaker, pyaudio, mock_model_client):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._receive(speaker, "One.", turn_id=7, stream=True, done=False)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        self._interrupt(speaker, 8)
+        assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 7, False)
+        # the voice signals reach the speaker's own callback
+        heard = speaker.create_subscription.call_args.args[2]
+        assert heard == speaker._voice_signal_callback
+
+    def test_a_reply_that_arrives_after_its_interruption_is_not_spoken(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        # the user went on speaking before the reply to turn 7 arrived
+        self._interrupt(speaker, 8)
+        # and a stop wired in a recipe does not bring that reply back
+        speaker.stop_playback.__wrapped__(speaker)
+        self._receive(speaker, "A reply to the first part.", turn_id=7)
+        self._receive(speaker, "A reply to all of it.", turn_id=8)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 1
+        spoken = [
+            call.args[0]["query"] for call in mock_model_client.inference.call_args_list
+        ]
+        assert spoken == ["A reply to all of it."]
 
     def test_deactivating_releases_the_device(self, speaker, pyaudio):
         speaker._play(_wav(), speaker._stops)
