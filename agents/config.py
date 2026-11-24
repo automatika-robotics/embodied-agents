@@ -1109,6 +1109,20 @@ class SpeechToTextConfig(ModelComponentConfig):
                                     Defaults to 3000.
     :type max_silence_duration_ms: int
 
+    :param non_interrupting_phrases: Short phrases that do not interrupt a reply.
+                                     Said while a reply is awaited or spoken, the reply
+                                     goes on and they are not answered.
+                                     Matched without case and trailing punctuation. The
+                                     defaults are English, give those of the language
+                                     spoken. Only used if `enable_vad` is True,
+                                     `enable_wakeword` is False and `stream` is False.
+    :type non_interrupting_phrases: List[str]
+
+    :param interrupt_after_ms: Speech (ms) longer than this interrupts a reply at once,
+                               without waiting for its words.
+                               Defaults to 1000.
+    :type interrupt_after_ms: int
+
     :param speech_pad_ms: Audio (ms) kept from before the detected start of speech, so that
                           its first sounds are not lost. Only used if `enable_vad` is True
                           and `enable_wakeword` is False.
@@ -1244,6 +1258,23 @@ class SpeechToTextConfig(ModelComponentConfig):
     pause_duration_ms: int = field(default=200)
     enable_turn_detection: bool = field(default=False)
     max_silence_duration_ms: int = field(default=3000)
+    non_interrupting_phrases: List[str] = field(
+        factory=lambda: [
+            "yeah",
+            "yes",
+            "right",
+            "okay",
+            "ok",
+            "sure",
+            "got it",
+            "i see",
+            "uh-huh",
+            "mm-hmm",
+            "mhm",
+            "aha",
+        ]
+    )
+    interrupt_after_ms: int = field(default=1000)
     speech_pad_ms: int = field(default=320)
     speech_buffer_max_len: int = field(default=30000)
     stream: bool = field(default=False)

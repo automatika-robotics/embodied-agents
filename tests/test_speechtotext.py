@@ -426,33 +426,43 @@ class TestSTTStartOfSpeech:
 
         assert self._signals_sent(stt) == []
 
-    def test_speech_before_the_reply_starts_interrupts(self, stt):
+    def test_speech_before_the_reply_starts_is_judged_before_it_interrupts(self, stt):
         stt.speech_buffer = deque([b"speech"], maxlen=10)
         stt.utterances = queue.Queue()
         stt.paused_speech = None
         stt._SpeechToText__process_vad_output(VADStatus.END)
         stt._SpeechToText__process_vad_output(VADStatus.START)
 
-        assert self._signals_sent(stt) == [
-            (VoiceSignal.USER_STARTED, 8),
-            (VoiceSignal.INTERRUPTED, 8),
-        ]
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+        assert stt._undecided == 8
 
-    def test_speech_while_the_reply_is_spoken_interrupts(self, stt):
+    def test_speech_while_the_reply_is_spoken_is_judged_before_it_interrupts(self, stt):
         stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
         stt._SpeechToText__process_vad_output(VADStatus.START)
 
-        assert self._signals_sent(stt) == [
-            (VoiceSignal.USER_STARTED, 8),
-            (VoiceSignal.INTERRUPTED, 8),
-        ]
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+        assert stt._undecided == 8
 
-    def test_speech_after_the_reply_does_not_interrupt(self, stt):
+    def test_speech_after_the_reply_is_not_judged(self, stt):
         stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
         stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STOPPED))
         stt._SpeechToText__process_vad_output(VADStatus.START)
 
         assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+        assert not stt._undecided
+
+    @pytest.mark.parametrize("setting", ["enable_wakeword", "stream"])
+    def test_with_a_wake_word_or_a_streamed_transcript_speech_interrupts_at_once(
+        self, stt, setting
+    ):
+        setattr(stt.config, setting, True)
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
+        stt._signal_user_started()
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 7),
+            (VoiceSignal.INTERRUPTED, 7),
+        ]
 
     def test_the_audio_before_the_start_of_speech_is_kept(self, stt):
         stt.vad_iterator = MagicMock()
@@ -518,6 +528,118 @@ class TestSTTStartOfSpeech:
 
         hear("hey robot")
         hear(None)
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+
+
+class TestSTTSpeechOverAReply:
+    """Whether what the user says while a reply is spoken interrupts it"""
+
+    @pytest.fixture
+    def stt(self, rclpy_init, mock_model_client):
+        audio = Topic(name="audio", msg_type="Audio")
+        comp = SpeechToText(
+            inputs=[audio],
+            outputs=[Topic(name="text", msg_type="String")],
+            model_client=mock_model_client,
+            config=SpeechToTextConfig(enable_vad=True),
+            trigger=audio,
+            component_name="test_stt_speech_over_a_reply",
+        )
+        mock_component_internals(comp)
+        comp.get_ros_time = MagicMock(return_value=Time(sec=5))
+        comp.speech_buffer = deque(maxlen=10)
+        comp.lead_buffer = deque(maxlen=2)
+        comp.utterances = queue.Queue()
+        comp.queue = queue.Queue()
+        comp.paused_speech = None
+        comp.turn_detector = None
+        comp.vad_iterator = MagicMock(current_sample=0, speech_end=0, triggered=True)
+        comp._signals = MagicMock()
+        comp._turn = 7
+        # the reply to the last turn is being spoken
+        comp._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
+        return comp
+
+    @staticmethod
+    def _signals_sent(stt):
+        """The voice signals the listener sent, as (kind, turn)."""
+        return [c.args for c in stt._signals.publish.call_args_list]
+
+    @staticmethod
+    def _hear(stt, status=None, speech_ms=0):
+        """A block of audio arrives, with this much speech heard so far"""
+        stt.vad_iterator.return_value = status
+        stt.vad_iterator.speech_end = speech_ms * stt.config._sample_rate // 1000
+        block = bytes(2 * stt.config._block_size)
+        with patch.dict(sys.modules, {"pyaudio": MagicMock()}):
+            stt._SpeechToText__stream_callback(block, stt.config._block_size, None, 0)
+        if status:
+            stt._SpeechToText__process_vad_output(status)
+
+    @staticmethod
+    def _transcribe(stt, mock_model_client, words):
+        """The speech that ended is transcribed as these words"""
+        mock_model_client.inference.side_effect = lambda _: {"output": words}
+        stt.utterances.put(None)
+        stt._transcribe_utterances()
+
+    def test_a_non_interrupting_phrase_is_dismissed_and_not_published(
+        self, stt, mock_model_client
+    ):
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Yeah.")
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_CANCELLED, 8),
+        ]
+        stt.publishers_dict["out"].publish.assert_not_called()
+
+    def test_other_words_interrupt_and_are_published(self, stt, mock_model_client):
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Stop.")
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+        stt.publishers_dict["out"].publish.assert_called_once_with(
+            "Stop.", turn_id=8, stamp=stt.get_ros_time.return_value
+        )
+
+    def test_the_phrase_said_after_the_reply_is_published(self, stt, mock_model_client):
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STOPPED))
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Yeah.")
+
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+        stt.publishers_dict["out"].publish.assert_called_once()
+
+    def test_long_speech_interrupts_without_waiting_for_its_words(
+        self, stt, mock_model_client
+    ):
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, speech_ms=stt.config.interrupt_after_ms)
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+
+        self._hear(stt, speech_ms=stt.config.interrupt_after_ms + 32)
+        interrupted = [(VoiceSignal.USER_STARTED, 8), (VoiceSignal.INTERRUPTED, 8)]
+        assert self._signals_sent(stt) == interrupted
+
+        # and is not judged again, by its length or by its words
+        self._hear(stt, VADStatus.END, speech_ms=2000)
+        self._transcribe(stt, mock_model_client, "Yeah.")
+        assert self._signals_sent(stt) == interrupted
+        stt.publishers_dict["out"].publish.assert_called_once()
+
+    def test_the_length_of_speech_is_counted_from_its_start(self, stt):
+        stt.vad_iterator.current_sample = 5 * stt.config._sample_rate
+        self._hear(stt, VADStatus.START, speech_ms=5000)
+        self._hear(stt, speech_ms=5900)
+
         assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
 
 

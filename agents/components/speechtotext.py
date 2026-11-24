@@ -23,6 +23,7 @@ from ..utils import (
     load_model,
     load_model_archive,
     load_model_repo,
+    matches_phrase,
 )
 from ..utils.local_models import default_local_model
 from ..utils.voice_signals import VoiceSignals
@@ -124,6 +125,8 @@ class SpeechToText(ModelComponent):
         self._turn = 0  # id of the last turn heard
         self._signals: Optional[VoiceSignals] = None  # voice signals sent and heard
         self._replying = False  # from the end of a turn until its reply stops
+        self._undecided = 0  # turn started over a reply and not yet judged
+        self._speech_start = 0  # sample at which the speech being heard started
 
         super().__init__(
             inputs,
@@ -294,7 +297,7 @@ class SpeechToText(ModelComponent):
             )
             self.config.stream = False
 
-    def __stream_callback(
+    def __stream_callback(  # noqa: C901
         self, indata: bytes, frames: int, _, status
     ) -> Tuple[bytes, int]:
         """Stream callback function for processing audio
@@ -319,6 +322,15 @@ class SpeechToText(ModelComponent):
             ) from e
         np_frames = np.frombuffer(indata, dtype=np.int16).astype(np.float32)
         vad_output = self.vad_iterator(np_frames)
+
+        # Speech longer than `interrupt_after_ms` interrupts a reply without
+        # waiting for its words
+        if vad_output is VADStatus.START:
+            self._speech_start = self.vad_iterator.current_sample
+        length = self.vad_iterator.speech_end - self._speech_start
+        longest = self.config.interrupt_after_ms * self.config._sample_rate / 1000
+        if self._undecided and length > longest:
+            self._judge(self._undecided, dismissed=False)
 
         # if wake word is enabled then store speech when its triggered
         if self.config.enable_wakeword:
@@ -453,13 +465,33 @@ class SpeechToText(ModelComponent):
             self.vad_iterator.turn_over = True
 
     def _signal_user_started(self) -> None:
-        """Publish that the user started speaking, and that they interrupt if the
-        reply to their last turn is awaited or being spoken"""
+        """Publish that the user started speaking. If the reply to their last
+        turn is awaited or being spoken, whether they interrupt it is judged
+        from the length of their speech or from its words"""
         if not self._signals:
             return
         self._signals.publish(VoiceSignal.USER_STARTED, self._turn)
-        if self._replying:
+        if not self._replying:
+            return
+        # Interrupt after the wake phrase, or with a streamed transcript
+        if self.config.enable_wakeword or self.config.stream:
             self._signals.publish(VoiceSignal.INTERRUPTED, self._turn)
+        else:
+            self._undecided = self._turn
+
+    def _judge(self, turn: int, dismissed: bool) -> None:
+        """Publish, once, that a turn the user started over a reply interrupts
+        it, or that it is dismissed and the reply goes on.
+
+        :param turn: The turn judged
+        :param dismissed: Whether the turn is a non-interrupting phrase
+        """
+        if turn != self._undecided or not self._signals:
+            return
+        self._undecided = 0
+        self._signals.publish(
+            VoiceSignal.TURN_CANCELLED if dismissed else VoiceSignal.INTERRUPTED, turn
+        )
 
     def _voice_signal_callback(self, msg) -> None:
         """Keep track of whether a reply is being spoken"""
@@ -479,6 +511,14 @@ class SpeechToText(ModelComponent):
                 heard, transcript = speech, None
                 if inference_input := self._create_input(speech=speech):
                     transcript = self._call_inference(inference_input)
+            if ended and turn == self._undecided:
+                # A non-interrupting phrase leaves the reply alone and is not answered
+                said = (transcript or {}).get("output")
+                phrases = self.config.non_interrupting_phrases
+                dismissed = any(matches_phrase(said, p) for p in phrases)
+                self._judge(turn, dismissed)
+                if dismissed:
+                    continue
             if ended and transcript:
                 self._publish(transcript, turn_id=turn, stamp=ended)
 
