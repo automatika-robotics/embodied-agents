@@ -371,7 +371,7 @@ class LLM(ModelComponent):
         is enabled, else history is this turn alone"""
         if not self.config.chat_history:
             self.history.reset()
-        self.history.add_turn(utterance, content, images, image_sources)
+        self.history.add_turn(utterance, content, images, image_sources, self._turn)
         return self._request()
 
     # What the model is asked when turns are summarized out of the history
@@ -618,7 +618,9 @@ class LLM(ModelComponent):
                 self._interrupted_before = max(
                     self._interrupted_before, msg.turn_id + 1
                 )
-                self.history.set_reply(msg.text)
+            # Keep only the spoken part of that turn's reply in the history
+            if msg.turn_id or not self._turn:
+                self.history.set_reply(msg.text, msg.turn_id)
 
     def __process_stream_token(self, token: str, turn: int):
         """
@@ -746,11 +748,14 @@ class LLM(ModelComponent):
         msg = kwargs.get("msg")
         if not getattr(msg, "done", True):
             return
+        turn = getattr(msg, "turn_id", 0)
+        # A text of a later turn interrupts the replies to the turns before it
+        self._interrupted_before = max(self._interrupted_before, turn)
         # Whether the user interrupted before hearing any of the reply to what
         # they said last. Only known with a speaker that reports its speech
         interrupted = 0 < self._turn < self._interrupted_before
         kwargs["unheard"] = interrupted and self._spoken_turn not in (0, self._turn)
-        turn = self._turn = getattr(msg, "turn_id", 0)
+        self._turn = turn
 
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             if trigger:

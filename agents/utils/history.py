@@ -68,6 +68,7 @@ class Turn:
     images: List[np.ndarray] = field(factory=list)
     image_sources: List[str] = field(factory=list)
     replies: List[Dict[str, Any]] = field(factory=list)
+    turn_id: int = 0
     # how many images the call had, kept after the arrays are released
     image_count: int = field(init=False)
 
@@ -138,6 +139,7 @@ class ChatHistory:
         content: Optional[str] = None,
         images: Sequence[np.ndarray] = (),
         image_sources: Sequence[str] = (),
+        turn_id: int = 0,
     ) -> Turn:
         """Start a turn. A previous turn that never got a reply is dropped
         first.
@@ -156,6 +158,7 @@ class ChatHistory:
             content=utterance if content is None else content,
             images=list(images),
             image_sources=list(image_sources),
+            turn_id=turn_id,
         )
         self.turns.append(turn)
         return turn
@@ -172,16 +175,24 @@ class ChatHistory:
             message["tool_calls"] = tool_calls
         self.current.replies.append(message)
 
-    def set_reply(self, content: str) -> None:
-        """Keep this as what the assistant said in the current turn when
-        only a part of its reply was spoken"""
-        if not self.turns:
+    def set_reply(self, content: str, turn_id: int = 0) -> None:
+        """Keep this as what the assistant said in a turn when only a part of
+        its reply was spoken.
+
+        :param content: The part that was spoken
+        :param turn_id: The turn of the user it answers, the current one by default
+        """
+        turn = next(
+            (t for t in reversed(self.turns) if not turn_id or t.turn_id == turn_id),
+            None,
+        )
+        if turn is None:
             return
-        for reply in reversed(self.current.replies):
+        for reply in reversed(turn.replies):
             if reply["role"] == "assistant":
                 reply["content"] = content
                 return
-        self.add_reply(content)
+        turn.replies.append({"role": "assistant", "content": content})
 
     def add_tool_calls(self, tool_calls: List[Dict[str, Any]]) -> None:
         """Attach tool calls to the last assistant message of the current turn"""

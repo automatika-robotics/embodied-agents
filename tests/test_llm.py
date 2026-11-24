@@ -618,7 +618,7 @@ class TestLLMStreamedQuery:
         assert [piece.args[0] for piece in pieces] == ["Noon.", " Lunch.", ""]
         assert all(piece.kwargs["turn_id"] == 7 for piece in pieces)
 
-    def test_a_reply_still_streamed_when_the_next_text_arrives_keeps_its_turn(
+    def test_a_reply_still_streamed_when_the_next_text_arrives_ends_under_its_turn(
         self, llm, receive, mock_model_client
     ):
         llm.config.stream = True
@@ -643,11 +643,11 @@ class TestLLMStreamedQuery:
         go_on.set()
         first.join(2)
         pieces = llm.publishers_dict["out"].publish.call_args_list
+        # the text of turn 8 cut the reply to turn 7 short
         assert [(piece.args[0], piece.kwargs["turn_id"]) for piece in pieces] == [
             ("One.", 7),
             ("Yes.", 8),
             ("", 8),
-            (" Two.", 7),
             ("", 7),
         ]
 
@@ -1161,6 +1161,54 @@ class TestLLMInterruption:
         receive("of France?", turn_id=8)
         assert self._asked(mock_model_client) == [
             {"role": "user", "content": "What is the capital of France?"}
+        ]
+
+    def test_the_text_of_the_next_turn_interrupts_without_a_signal(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Hi", "."], ["It", "."], ["Paris", "."])
+        receive("Hello.", turn_id=6)
+        self._signal(llm, VoiceSignal.AGENT_STARTED, 6)
+        self._signal(llm, VoiceSignal.AGENT_STOPPED, 6, complete=True, text="Hi.")
+        receive("What is the capital", turn_id=7)
+        # the text of turn 8 arrives before the signal of its interruption
+        receive("of France?", turn_id=8)
+        assert self._asked(mock_model_client)[-1] == {
+            "role": "user",
+            "content": "What is the capital of France?",
+        }
+
+    def test_a_reply_reported_as_spoken_in_part_after_the_next_turn_is_corrected(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(
+            mock_model_client, ["One", ".", " Two", "."], ["Yes", "."], ["No", "."]
+        )
+        receive("Tell me a story.", turn_id=7)
+        self._signal(llm, VoiceSignal.AGENT_STARTED, 7)
+        receive("Is it long?", turn_id=8)
+        # the speaker reports what it spoke of the reply to turn 7 only now
+        self._signal(llm, VoiceSignal.AGENT_STOPPED, 7, complete=False, text="One.")
+        self._signal(llm, VoiceSignal.AGENT_STARTED, 8)
+        self._signal(llm, VoiceSignal.AGENT_STOPPED, 8, complete=True, text="Yes.")
+        receive("Really?", turn_id=9)
+        assert self._asked(mock_model_client) == [
+            {"role": "user", "content": "Tell me a story."},
+            {"role": "assistant", "content": "One."},
+            {"role": "user", "content": "Is it long?"},
+            {"role": "assistant", "content": "Yes."},
+            {"role": "user", "content": "Really?"},
+        ]
+
+    def test_a_reply_without_a_turn_stopped_leaves_the_reply_to_a_turn_alone(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["One", ".", " Two", "."])
+        receive("Tell me a story.", turn_id=7)
+        # the speaker stops a text that came from elsewhere
+        self._signal(llm, VoiceSignal.AGENT_STOPPED, 0, complete=False, text="Other.")
+        assert llm.history.current.replies == [
+            {"role": "assistant", "content": "One. Two."}
         ]
 
     def test_without_a_speaker_that_reports_its_speech_no_turn_is_joined(

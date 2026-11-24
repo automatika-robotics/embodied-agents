@@ -87,6 +87,20 @@ class TestRequest:
             "I am in",
         ]
 
+    def test_setting_the_reply_of_an_earlier_turn_by_its_id(self):
+        history = ChatHistory()
+        history.add_turn("tell me a story", turn_id=7)
+        history.add_reply("One. Two.")
+        history.add_turn("is it long", turn_id=8)
+        history.add_reply("Yes.")
+        history.set_reply("One.", turn_id=7)
+        history.set_reply("a turn that is not there is let go", turn_id=5)
+
+        assert [turn.replies[0]["content"] for turn in history.turns] == [
+            "One.",
+            "Yes.",
+        ]
+
     def test_reset_keeps_the_system_prompt(self):
         history = conversation(2, system="sys")
         history.reset()
