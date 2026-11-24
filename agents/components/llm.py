@@ -23,6 +23,7 @@ from ..ros import (
     BaseComponent,
     ExternalProcessorType,
     run_external_processor,
+    VoiceSignal,
 )
 from ..utils import (
     ChatHistory,
@@ -35,6 +36,7 @@ from ..utils import (
     strip_think_tokens,
 )
 from ..utils.local_models import default_local_model
+from ..utils.voice_signals import VoiceSignals
 from .model_component import ModelComponent
 from .component_base import ComponentRunType
 
@@ -137,6 +139,9 @@ class LLM(ModelComponent):
         # The budget is resolved from the model at configure
         self._history_budget = self.config.history_budget
         self._turn = 0  # turn of the text being answered
+        self._interrupted_before = 0  # turn the user started on last interruption
+        self._spoken_turn = 0  # turn of the last reply a speaker started
+        self._signals: Optional[VoiceSignals] = None  # for hearing voice signals
 
         super().__init__(
             inputs,
@@ -203,7 +208,19 @@ class LLM(ModelComponent):
                 self.get_logger().warning("""Consider using `StreamingString` msg_type in output topic(s) when streaming text responses from LLMs/MLLMs. Example:
     output_topic = Topic(name='<topic_name>', msg_type='StreamingString')""")
 
+    def custom_on_activate(self):
+        # Topic to hear the interruptions of the user when output is streaming
+        if any(topic.msg_type is StreamingString for topic in self.in_topics):
+            self._signals = VoiceSignals(self, self._voice_signal_callback)
+
+        # activate the rest
+        super().custom_on_activate()
+
     def custom_on_deactivate(self):
+        if self._signals:
+            self._signals.close()
+            self._signals = None
+
         # deactivate db client
         if self.db_client:
             self.db_client.check_connection()
@@ -518,6 +535,10 @@ class LLM(ModelComponent):
         """Extract the query from the trigger topic and initialize context."""
         if trigger := kwargs.get("topic"):
             query = self.trig_callbacks[trigger.name].get_output(whole=True)
+            # If the user heard no reply to what they said last and went on
+            # speaking, answer both together
+            if kwargs.get("unheard") and self.history.turns:
+                query = f"{self.history.turns.pop().utterance} {query}"
             context[trigger.name] = query
             return query
         return None
@@ -584,7 +605,22 @@ class LLM(ModelComponent):
 
         return input
 
-    def __process_stream_token(self, token: str):
+    def _voice_signal_callback(self, msg) -> None:
+        """Cut the reply short when the user interrupts and keep the part of it
+        that was spoken"""
+        if msg.kind == VoiceSignal.INTERRUPTED:
+            self._interrupted_before = msg.turn_id
+        elif msg.kind == VoiceSignal.AGENT_STARTED:
+            self._spoken_turn = msg.turn_id
+        elif msg.kind == VoiceSignal.AGENT_STOPPED and not msg.complete:
+            if msg.turn_id == self._turn:
+                # part generated of a stopped reply is not spoken
+                self._interrupted_before = max(
+                    self._interrupted_before, msg.turn_id + 1
+                )
+                self.history.set_reply(msg.text)
+
+    def __process_stream_token(self, token: str, turn: int):
         """
         Processes a single token from a stream based on the break_character config.
         """
@@ -615,18 +651,16 @@ class LLM(ModelComponent):
                     {"output": "".join(self.result_partial)},
                     stream=True,
                     done=False,
-                    turn_id=self._turn,
+                    turn_id=turn,
                 )
                 self.result_partial = []
         else:
             self.result_complete.append(token)
             # Publish tokens as they arrive
-            self._publish(
-                {"output": token}, stream=True, done=False, turn_id=self._turn
-            )
+            self._publish({"output": token}, stream=True, done=False, turn_id=turn)
             self.result_partial = []
 
-    def __finalize_stream(self):
+    def __finalize_stream(self, turn: int):
         """
         Finalizes the stream by publishing any remaining partial results and
         appending the complete message to the message history.
@@ -646,7 +680,7 @@ class LLM(ModelComponent):
         self.result_complete = []
 
         # Mark the end of the reply, with what remains of it or an empty text
-        self._publish({"output": rest}, stream=True, turn_id=self._turn)
+        self._publish({"output": rest}, stream=True, turn_id=turn)
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""
@@ -655,36 +689,44 @@ class LLM(ModelComponent):
         try:
             token = self.resp_queue.get(block=True)
             if token and token != self.config.response_terminator:
-                self.__process_stream_token(token)
+                self.__process_stream_token(token, self._turn)
             elif token:  # Token is the response_terminator, finalize stream
-                self.__finalize_stream()
+                self.__finalize_stream(self._turn)
         except Exception as e:
             self.get_logger().error(str(e))
             # raise a fallback trigger via health status
             self.health_status.set_fail_algorithm()
 
-    def __handle_streaming_generator(self, result: MutableMapping) -> Optional[List]:
+    def __handle_streaming_generator(
+        self, result: MutableMapping, turn: int
+    ) -> Optional[List]:
         """Handle streaming output"""
         stream = result["output"]
+        self.result_partial, self.result_complete = [], []
+        self._in_think_block = self._swallow_stream_ws = False
         try:
             for token in stream:
+                # if the user interrupted end reply here
+                if turn and turn < self._interrupted_before:
+                    self._publish({"output": ""}, stream=True, turn_id=turn)
+                    return
                 # Handle ollama client result format
                 if isinstance(self.model_client, OllamaClient):
                     token = token["message"]["content"]
                 # Handle OpenAI style API result format
                 elif isinstance(self.model_client, GenericHTTPClient):
                     token = token["choices"][0]["delta"]["content"]
-                self.__process_stream_token(token)
+                self.__process_stream_token(token, turn)
 
             # finalize stream after the generator is exhausted
-            self.__finalize_stream()
+            self.__finalize_stream(turn)
         except Exception as e:
             self.get_logger().error(str(e))
             # raise a fallback trigger via health status
             self.health_status.set_fail_algorithm()
             # Finalize a broken stream
             if self.result_complete or self.result_partial:
-                self.__finalize_stream()
+                self.__finalize_stream(turn)
             self._in_think_block = False
             self._swallow_stream_ws = False
         finally:
@@ -704,7 +746,11 @@ class LLM(ModelComponent):
         msg = kwargs.get("msg")
         if not getattr(msg, "done", True):
             return
-        self._turn = getattr(msg, "turn_id", 0)
+        # Whether the user interrupted before hearing any of the reply to what
+        # they said last. Only known with a speaker that reports its speech
+        interrupted = 0 < self._turn < self._interrupted_before
+        kwargs["unheard"] = interrupted and self._spoken_turn not in (0, self._turn)
+        turn = self._turn = getattr(msg, "turn_id", 0)
 
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             if trigger:
@@ -734,7 +780,7 @@ class LLM(ModelComponent):
 
         if result:
             if self.config.stream:
-                self.__handle_streaming_generator(result)
+                self.__handle_streaming_generator(result, turn)
                 return
 
             result["output"] = self._strip_think_tokens(result["output"])
@@ -750,7 +796,7 @@ class LLM(ModelComponent):
                 return
 
             # publish inference result
-            self._publish(result, turn_id=self._turn)
+            self._publish(result, turn_id=turn)
 
     @component_action(
         description={

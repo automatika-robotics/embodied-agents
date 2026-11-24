@@ -172,6 +172,17 @@ class ChatHistory:
             message["tool_calls"] = tool_calls
         self.current.replies.append(message)
 
+    def set_reply(self, content: str) -> None:
+        """Keep this as what the assistant said in the current turn when
+        only a part of its reply was spoken"""
+        if not self.turns:
+            return
+        for reply in reversed(self.current.replies):
+            if reply["role"] == "assistant":
+                reply["content"] = content
+                return
+        self.add_reply(content)
+
     def add_tool_calls(self, tool_calls: List[Dict[str, Any]]) -> None:
         """Attach tool calls to the last assistant message of the current turn"""
         for reply in reversed(self.current.replies):

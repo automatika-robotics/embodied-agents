@@ -72,6 +72,21 @@ class TestRequest:
             "user",
         ]
 
+    def test_setting_the_reply_changes_what_the_assistant_said_last(self):
+        history = ChatHistory()
+        history.set_reply("with no turn it is let go")
+        history.add_turn("go to the kitchen")
+        history.set_reply("On my")  # no reply yet, it is added
+        history.add_tool_result("c1", "arrived")
+        history.add_reply("I am in the kitchen now.")
+        history.set_reply("I am in")
+
+        assert [reply["content"] for reply in history.current.replies] == [
+            "On my",
+            "arrived",
+            "I am in",
+        ]
+
     def test_reset_keeps_the_system_prompt(self):
         history = conversation(2, system="sys")
         history.reset()
