@@ -183,6 +183,11 @@ class TestTTSPlayback:
         )
 
     @staticmethod
+    def _hear(speaker, kind, turn_id):
+        """A voice signal of the listener about a turn arrives."""
+        speaker._voice_signal_callback(VoiceSignal.convert(kind, turn_id=turn_id))
+
+    @staticmethod
     def _restart(speaker):
         """The speaker is deactivated and activated again."""
         with patch.object(ModelComponent, "custom_on_deactivate"):
@@ -346,6 +351,89 @@ class TestTTSPlayback:
             call.args[0]["query"] for call in mock_model_client.inference.call_args_list
         ]
         assert spoken == ["A reply to all of it."]
+
+    def test_a_reply_waits_while_the_user_speaks_over_it(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        # a reply of several blocks, the device busy with the first
+        mock_model_client.inference.side_effect = lambda _: {
+            "output": _wav(seconds=1.0)
+        }
+        device_is_free = threading.Event()
+        stream = pyaudio.PyAudio.return_value.open.return_value
+        stream.write.side_effect = lambda _: device_is_free.wait(2)
+        self._receive(speaker, "One.", turn_id=7)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        self._hear(speaker, VoiceSignal.USER_STARTED, 8)
+        device_is_free.set()
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 1
+        # their speech is dismissed and the reply goes on to its end
+        self._hear(speaker, VoiceSignal.TURN_CANCELLED, 8)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+        assert self._played(pyaudio) > 1
+        assert self._signals(speaker) == [
+            (VoiceSignal.AGENT_STARTED, 7, False),
+            (VoiceSignal.AGENT_STOPPED, 7, True),
+        ]
+
+    def test_a_reply_that_waits_is_dropped_when_the_user_interrupts(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {
+            "output": _wav(seconds=1.0)
+        }
+        device_is_free = threading.Event()
+        stream = pyaudio.PyAudio.return_value.open.return_value
+        stream.write.side_effect = lambda _: device_is_free.wait(2)
+        self._receive(speaker, "One.", turn_id=7)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        self._hear(speaker, VoiceSignal.USER_STARTED, 8)
+        device_is_free.set()
+        # the reply waits before its next block
+        time.sleep(0.05)
+        self._hear(speaker, VoiceSignal.INTERRUPTED, 8)
+        assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 7, False)
+        assert _wait_for(lambda: pyaudio.PyAudio.return_value.open.call_count == 2)
+        assert self._played(pyaudio) == 1
+
+    def test_a_reply_does_not_start_while_the_user_speaks(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._hear(speaker, VoiceSignal.USER_STARTED, 8)
+        self._receive(speaker, "A reply.", turn_id=7)
+        # its audio is ready to be played
+        assert _wait_for(lambda: pyaudio.PyAudio.return_value.open.call_count == 1)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 0
+        assert self._signals(speaker) == []
+        self._hear(speaker, VoiceSignal.TURN_CANCELLED, 8)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        assert self._signals(speaker)[0] == (VoiceSignal.AGENT_STARTED, 7, False)
+
+    def test_the_reply_to_the_turn_the_user_speaks_does_not_wait(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._hear(speaker, VoiceSignal.USER_STARTED, 8)
+        self._receive(speaker, "A reply.", turn_id=8)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        # nor does a text that belongs to no turn
+        speaker._execution_step(text="The battery is low.")
+        assert _wait_for(lambda: self._played(pyaudio) == 2)
+
+    def test_deactivating_ends_a_reply_that_waits(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        self._hear(speaker, VoiceSignal.USER_STARTED, 8)
+        self._receive(speaker, "A reply.", turn_id=7)
+        assert _wait_for(lambda: pyaudio.PyAudio.return_value.open.call_count == 1)
+        with patch.object(ModelComponent, "custom_on_deactivate"):
+            speaker.custom_on_deactivate()
+        assert _wait_for(lambda: not speaker._playback_thread.is_alive())
+        assert self._played(pyaudio) == 0
 
     def test_deactivating_releases_the_device(self, speaker, pyaudio):
         speaker._play(_wav(), speaker._stops)

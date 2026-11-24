@@ -131,6 +131,8 @@ class TextToSpeech(ModelComponent):
         self._stops = 0  # times stop playback was called
         self._turn = 0  # turn of the last text received
         self._stopped_before = 0  # texts of turns before this one are dropped
+        self._held_before = 0  # turn the user is speaking, earlier replies wait
+        self._resume = threading.Event()  # set when a waiting reply may go on
 
         self._signals: Optional[VoiceSignals] = None  # for sending voice signals
         self._reply_turn: Optional[int] = None  # turn of the reply being spoken
@@ -187,6 +189,7 @@ class TextToSpeech(ModelComponent):
         if self.config.play_on_device:
             # If play_on_device is enabled, stop the playing stream thread
             self._stop_event.set()
+            self._resume.set()
             self._incoming_queue.put(None)
 
         # Deactivate component
@@ -406,6 +409,9 @@ class TextToSpeech(ModelComponent):
                 stream = self.__open_stream(audio_interface, new_fmt)
                 fmt = new_fmt
 
+            # Dont start a reply while the user speaks
+            self.__wait_while_held(stops, turn)
+
             # The first sound of a reply, unless playback was stopped since
             with self._reply_lock:
                 if stops != self._stops:
@@ -419,6 +425,7 @@ class TextToSpeech(ModelComponent):
             for block in f.blocks(
                 self.config.block_size, dtype="float32", always_2d=True
             ):
+                self.__wait_while_held(stops, turn)
                 if self._stop_event.is_set():
                     break
                 if stops != self._stops:
@@ -430,6 +437,20 @@ class TextToSpeech(ModelComponent):
                 stream.write(block.tobytes())
 
         return stream, fmt
+
+    def __wait_while_held(self, stops: int, turn: int) -> None:
+        """Wait while the user speaks over the reply to an earlier turn, until
+        their speech is dismissed, they interrupt or playback is stopped.
+
+        :param stops: Times playback had been stopped when the audio was made
+        :param turn: The user's turn the audio belongs to
+        """
+        while (
+            0 < turn < self._held_before
+            and stops == self._stops
+            and not self._stop_event.is_set()
+        ):
+            self._resume.wait()
 
     def __open_stream(self, audio_interface, fmt):
         """Open a PyAudio stream for playing audio of a sample rate and channels."""
@@ -535,10 +556,18 @@ class TextToSpeech(ModelComponent):
         self._stops += 1
         self._stopped_before = max(self._stopped_before, before)
         self._reply_stopped(complete=False)
+        self._resume.set()
 
     def _voice_signal_callback(self, msg) -> None:
-        """Stop speaking when the user interrupts"""
-        if msg.kind == VoiceSignal.INTERRUPTED:
+        """Hold the reply while the user speaks over it, go on if their speech
+        is dismissed and stop when they interrupt"""
+        if msg.kind == VoiceSignal.USER_STARTED:
+            self._resume.clear()
+            self._held_before = msg.turn_id
+        elif msg.kind == VoiceSignal.TURN_CANCELLED:
+            self._held_before = 0
+            self._resume.set()
+        elif msg.kind == VoiceSignal.INTERRUPTED:
             self._stop(before=msg.turn_id)
 
     @component_action(
