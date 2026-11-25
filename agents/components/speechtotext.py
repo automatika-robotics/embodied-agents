@@ -125,6 +125,7 @@ class SpeechToText(ModelComponent):
         self._turn = 0  # id of the last turn heard
         self._signals: Optional[VoiceSignals] = None  # voice signals sent and heard
         self._replying = False  # from the end of a turn until its reply stops
+        self._speaking = False  # while the speaker says it is speaking a reply
         self._undecided = 0  # turn started over a reply and not yet judged
         self._speech_start = 0  # sample at which the speech being heard started
 
@@ -466,15 +467,16 @@ class SpeechToText(ModelComponent):
 
     def _signal_user_started(self) -> None:
         """Publish that the user started speaking. If the reply to their last
-        turn is awaited or being spoken, whether they interrupt it is judged
-        from the length of their speech or from its words"""
+        turn is awaited they interrupt it. If it is being spoken, whether they
+        do is judged from the length of their speech or from its words"""
         if not self._signals:
             return
         self._signals.publish(VoiceSignal.USER_STARTED, self._turn)
         if not self._replying:
             return
-        # Interrupt after the wake phrase, or with a streamed transcript
-        if self.config.enable_wakeword or self.config.stream:
+        # Interrupt after the wake phrase, with a streamed transcript, or when
+        # no speaker has said that it is speaking
+        if self.config.enable_wakeword or self.config.stream or not self._speaking:
             self._signals.publish(VoiceSignal.INTERRUPTED, self._turn)
         else:
             self._undecided = self._turn
@@ -494,11 +496,11 @@ class SpeechToText(ModelComponent):
         )
 
     def _voice_signal_callback(self, msg) -> None:
-        """Keep track of whether a reply is being spoken"""
+        """Keep track of whether a reply is awaited or being spoken"""
         if msg.kind == VoiceSignal.AGENT_STARTED:
-            self._replying = True
+            self._replying = self._speaking = True
         elif msg.kind == VoiceSignal.AGENT_STOPPED:
-            self._replying = False
+            self._replying = self._speaking = False
 
     def _transcribe_utterances(self) -> None:
         """Transcribes the user's speech at a pause and at the end of a turn, one at

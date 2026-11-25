@@ -426,15 +426,18 @@ class TestSTTStartOfSpeech:
 
         assert self._signals_sent(stt) == []
 
-    def test_speech_before_the_reply_starts_is_judged_before_it_interrupts(self, stt):
+    def test_speech_before_the_reply_starts_interrupts_at_once(self, stt):
         stt.speech_buffer = deque([b"speech"], maxlen=10)
         stt.utterances = queue.Queue()
         stt.paused_speech = None
         stt._SpeechToText__process_vad_output(VADStatus.END)
         stt._SpeechToText__process_vad_output(VADStatus.START)
 
-        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
-        assert stt._undecided == 8
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+        assert not stt._undecided
 
     def test_speech_while_the_reply_is_spoken_is_judged_before_it_interrupts(self, stt):
         stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
@@ -607,6 +610,25 @@ class TestSTTSpeechOverAReply:
         ]
         stt.publishers_dict["out"].publish.assert_called_once_with(
             "Stop.", turn_id=8, stamp=stt.get_ros_time.return_value
+        )
+
+    def test_the_phrase_said_when_no_reply_was_spoken_is_published(
+        self, stt, mock_model_client
+    ):
+        # the last reply stopped and nothing speaks a reply to the next turn
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STOPPED))
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=900)
+        self._transcribe(stt, mock_model_client, "Should I go on?")
+        stt.publishers_dict["out"].publish.reset_mock()
+        stt.utterances = queue.Queue()
+
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Yes.")
+
+        stt.publishers_dict["out"].publish.assert_called_once_with(
+            "Yes.", turn_id=9, stamp=stt.get_ros_time.return_value
         )
 
     def test_the_phrase_said_after_the_reply_is_published(self, stt, mock_model_client):
