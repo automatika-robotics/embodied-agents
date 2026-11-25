@@ -516,6 +516,22 @@ class TestSTTStartOfSpeech:
         # 100 ms in blocks of 32 ms, rounded up
         assert stt.lead_buffer.maxlen == 4
 
+    def test_the_voice_activity_detection_is_muted_by_the_setting(self, stt):
+        stt.config.mute_while_agent_speaks = True
+        stt.create_publisher = MagicMock()
+        stt.create_subscription = MagicMock()
+        voice = MagicMock()
+
+        with (
+            patch.object(ModelComponent, "custom_on_activate"),
+            patch.dict(sys.modules, {"agents.utils.voice": voice}),
+            patch("agents.components.speechtotext.load_model"),
+            patch("agents.components.speechtotext.threading"),
+        ):
+            stt.custom_on_activate()
+
+        assert voice.VADIterator.call_args.kwargs["mute_while_agent_speaks"] is True
+
     def test_with_a_wake_word_the_phrase_starts_the_turn(self, stt):
         stt.config.enable_wakeword = True
         stt.vad_iterator = MagicMock(return_value=None)
@@ -950,6 +966,14 @@ class TestVADIterator:
         self._hear(vad, [1000] * 32 + [0] * 468)
 
         assert self._hear(vad, [500]) == [VADStatus.START]
+
+    def test_nothing_starts_a_speech_while_the_agent_speaks_when_muted(self):
+        vad = self._iterator([0.1] * 32 + [0.9] * 2)
+        vad.mute_while_agent_speaks = vad.agent_speaking = True
+        assert self._hear(vad, [0] * 32 + [1000]) == [None] * 33
+
+        vad.agent_speaking = False
+        assert self._hear(vad, [1000]) == [VADStatus.START]
 
     def test_what_the_user_says_after_they_started_needs_no_level(self):
         vad = self._iterator([0.9] * 34)

@@ -71,6 +71,7 @@ class VADIterator:
         speech_pad_ms: int = 30,
         ncpu: int = 1,
         device: str = "cpu",
+        mute_while_agent_speaks: bool = False,
     ):
         self.threshold = threshold
 
@@ -104,6 +105,8 @@ class VADIterator:
         self.agent_speaking = False  # flag marking that agent started speaking
         # keep the last seconds of agent's speech to check max dB of it
         self._own_voice: deque = deque(maxlen=15 * sample_rate // 512)
+        # fallback flag, when set, no speech starts while the agent speaks
+        self.mute_while_agent_speaks = mute_while_agent_speaks
 
         self.reset_states()
 
@@ -135,10 +138,11 @@ class VADIterator:
         if self.agent_speaking and not self.triggered:
             speech = speech_prob >= self.threshold
             level = np.sqrt(np.mean(x_np_32**2))
-            # user speech must be 3 dB louder than the agent's own voice,
-            # of which at least a second (32 blocks) must have been heard
+            # unless muted, user speech must be 3 dB louder than the agent's own
+            # voice, of which at least a second (32 blocks) must have been heard
             if not (
                 speech
+                and not self.mute_while_agent_speaks
                 and len(self._own_voice) >= 32
                 and level >= 1.41 * max(self._own_voice)
             ):

@@ -174,6 +174,7 @@ class SpeechToText(ModelComponent):
                 speech_pad_ms=self.config.speech_pad_ms,
                 ncpu=self.config.ncpu_vad,
                 device=self.config.device_vad,
+                mute_while_agent_speaks=self.config.mute_while_agent_speaks,
             )
             self.speech_buffer = deque(
                 maxlen=int(

@@ -1123,6 +1123,14 @@ class SpeechToTextConfig(ModelComponentConfig):
                                Defaults to 1000.
     :type interrupt_after_ms: int
 
+    :param mute_while_agent_speaks: Whether to ignore the microphone while a reply is
+                                    spoken. A fallback for setups where the agent
+                                    still hears its own voice from the loudspeaker
+                                    and cuts its replies short. What the user says
+                                    over a reply is then not heard.
+                                    Defaults to False.
+    :type mute_while_agent_speaks: bool
+
     :param speech_pad_ms: Audio (ms) kept from before the detected start of speech, so that
                           its first sounds are not lost. Only used if `enable_vad` is True
                           and `enable_wakeword` is False.
@@ -1275,6 +1283,7 @@ class SpeechToTextConfig(ModelComponentConfig):
         ]
     )
     interrupt_after_ms: int = field(default=1000)
+    mute_while_agent_speaks: bool = field(default=False)
     speech_pad_ms: int = field(default=320)
     speech_buffer_max_len: int = field(default=30000)
     stream: bool = field(default=False)
