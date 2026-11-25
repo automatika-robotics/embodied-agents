@@ -501,6 +501,7 @@ class SpeechToText(ModelComponent):
             self._replying = self._speaking = True
         elif msg.kind == VoiceSignal.AGENT_STOPPED:
             self._replying = self._speaking = False
+        self.vad_iterator.agent_speaking = self._speaking
 
     def _transcribe_utterances(self) -> None:
         """Transcribes the user's speech at a pause and at the end of a turn, one at

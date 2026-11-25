@@ -405,6 +405,7 @@ class TestSTTStartOfSpeech:
         )
         mock_component_internals(comp)
         comp.get_ros_time = MagicMock(return_value=Time(sec=5))
+        comp.vad_iterator = MagicMock()
         comp._signals = MagicMock()
         comp._turn = 7
         return comp
@@ -445,6 +446,13 @@ class TestSTTStartOfSpeech:
 
         assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
         assert stt._undecided == 8
+
+    def test_the_voice_activity_detection_is_told_while_the_agent_speaks(self, stt):
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
+        assert stt.vad_iterator.agent_speaking is True
+
+        stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STOPPED))
+        assert stt.vad_iterator.agent_speaking is False
 
     def test_speech_after_the_reply_is_not_judged(self, stt):
         stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
@@ -896,6 +904,60 @@ class TestVADIterator:
             VADStatus.ONGOING,
             VADStatus.ONGOING,
         ]
+
+    @staticmethod
+    def _hear(vad, levels):
+        """What the iterator gives for blocks of 32 ms at these levels"""
+        return [vad(np.full(512, level, dtype=np.float32)) for level in levels]
+
+    def test_the_agents_own_voice_does_not_start_a_speech(self):
+        vad = self._iterator([0.9] * 40)
+        vad.agent_speaking = True
+
+        assert self._hear(vad, [1000] * 40) == [None] * 40
+        assert not vad.triggered
+
+    def test_speech_3_db_louder_than_the_agents_own_voice_starts(self):
+        vad = self._iterator([0.9] * 33)
+        vad.agent_speaking = True
+        self._hear(vad, [1000] * 32)
+
+        assert self._hear(vad, [1500]) == [VADStatus.START]
+
+    def test_speech_less_than_3_db_louder_counts_as_the_agents_own_voice(self):
+        vad = self._iterator([0.9] * 34)
+        vad.agent_speaking = True
+        self._hear(vad, [1000] * 32)
+
+        # and the next block has to be louder than it
+        assert self._hear(vad, [1300, 1500]) == [None, None]
+
+    def test_no_speech_starts_in_the_first_second_the_agent_speaks(self):
+        vad = self._iterator([0.1] * 31 + [0.9])
+        vad.agent_speaking = True
+
+        assert self._hear(vad, [0] * 31 + [1000]) == [None] * 32
+
+    def test_speech_starts_at_once_when_the_agent_does_not_hear_itself(self):
+        vad = self._iterator([0.1] * 32 + [0.9])
+        vad.agent_speaking = True
+
+        assert self._hear(vad, [0] * 32 + [100]) == [None] * 32 + [VADStatus.START]
+
+    def test_the_agents_own_voice_is_forgotten_after_15_seconds_of_its_speech(self):
+        vad = self._iterator([0.9] * 32 + [0.1] * 468 + [0.9])
+        vad.agent_speaking = True
+        self._hear(vad, [1000] * 32 + [0] * 468)
+
+        assert self._hear(vad, [500]) == [VADStatus.START]
+
+    def test_what_the_user_says_after_they_started_needs_no_level(self):
+        vad = self._iterator([0.9] * 34)
+        vad.agent_speaking = True
+        self._hear(vad, [1000] * 32 + [1500])
+
+        assert self._hear(vad, [100]) == [None]
+        assert vad.speech_end == vad.current_sample
 
     def test_the_model_gets_each_block_with_the_samples_before_it(self):
         vad = self._iterator([0.1, 0.1])

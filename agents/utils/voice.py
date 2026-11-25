@@ -1,5 +1,6 @@
 from typing import Optional, List, Union
 from typing import Callable
+from collections import deque
 import logging
 from pathlib import Path
 
@@ -99,6 +100,11 @@ class VADIterator:
         )
         self.speech_pad_samples = sample_rate * speech_pad_ms / 1000
 
+        # Manage echo cancellation
+        self.agent_speaking = False  # flag marking that agent started speaking
+        # keep the last seconds of agent's speech to check max dB of it
+        self._own_voice: deque = deque(maxlen=15 * sample_rate // 512)
+
         self.reset_states()
 
     def reset_states(self):
@@ -124,6 +130,21 @@ class VADIterator:
         }
         out, self._state = self.model.run(None, ort_inputs)
         speech_prob = out.squeeze()
+
+        # Check whether the incoming speech is the user's of agents own echo
+        if self.agent_speaking and not self.triggered:
+            speech = speech_prob >= self.threshold
+            level = np.sqrt(np.mean(x_np_32**2))
+            # user speech must be 3 dB louder than the agent's own voice,
+            # of which at least a second (32 blocks) must have been heard
+            if not (
+                speech
+                and len(self._own_voice) >= 32
+                and level >= 1.41 * max(self._own_voice)
+            ):
+                # otherwise the block is the agent's own voice, remember its level
+                self._own_voice.append(level if speech else 0.0)
+                return None
 
         if speech_prob >= self.threshold:
             # Silence is counted from the end of the last block of speech
