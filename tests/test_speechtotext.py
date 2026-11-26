@@ -9,7 +9,7 @@ from collections import deque
 import numpy as np
 import pytest
 from builtin_interfaces.msg import Time
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 from agents.config import SpeechToTextConfig
 from agents.ros import VOICE_SIGNALS_TOPIC, Action, Topic, VoiceSignal
@@ -69,19 +69,6 @@ class TestSTTConstruction:
                 config=SpeechToTextConfig(),
                 trigger=1.0,
                 component_name="test_stt_timed",
-            )
-
-    def test_stream_without_ws_raises(self, rclpy_init, mock_model_client):
-        audio = Topic(name="audio", msg_type="Audio")
-        text = Topic(name="text", msg_type="String")
-        with pytest.raises(TypeError):
-            SpeechToText(
-                inputs=[audio],
-                outputs=[text],
-                model_client=mock_model_client,
-                config=SpeechToTextConfig(stream=True, enable_vad=True),
-                trigger=audio,
-                component_name="test_stt_stream",
             )
 
 
@@ -312,19 +299,6 @@ class TestSTTEndOfSpeech:
         assert heard == [b"one", b"onetwo"]
         stt.publishers_dict["out"].publish.assert_called_once()
 
-    def test_streamed_speech_is_sent_from_the_listening_thread(self, stt):
-        stt.config.stream = True
-        stt._execution_step = MagicMock()
-        buffer = stt.speech_buffer
-        self._end_of_speech(stt, b"aaa")
-
-        assert stt._execution_step.call_args_list == [
-            call(speech=buffer),
-            call(speech=[b"\r\n"]),
-        ]
-        assert not stt.speech_buffer
-        assert stt.utterances.empty()
-
 
 class TestSTTTurnDetection:
     """What the listener does with the turn model's answer at a pause"""
@@ -462,11 +436,8 @@ class TestSTTStartOfSpeech:
         assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
         assert not stt._undecided
 
-    @pytest.mark.parametrize("setting", ["enable_wakeword", "stream"])
-    def test_with_a_wake_word_or_a_streamed_transcript_speech_interrupts_at_once(
-        self, stt, setting
-    ):
-        setattr(stt.config, setting, True)
+    def test_with_a_wake_word_speech_interrupts_at_once(self, stt):
+        stt.config.enable_wakeword = True
         stt._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STARTED))
         stt._signal_user_started()
 

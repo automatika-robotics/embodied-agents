@@ -173,33 +173,17 @@ class TestSTTConfig:
         with pytest.raises(ValueError):
             SpeechToTextConfig(enable_wakeword=True)
 
-    def test_stream_requires_vad(self):
-        with pytest.raises(ValueError):
-            SpeechToTextConfig(stream=True)
-
-    def test_stream_with_local_ok(self):
-        """Local model + stream is accepted at config time; stream is
-        disabled at runtime by _deploy_local_model."""
-        c = SpeechToTextConfig(stream=True, enable_vad=True, enable_local_model=True)
-        assert c.stream is True  # will be overridden at deploy time
-
     def test_vad_threshold_range(self):
         with pytest.raises(ValueError):
             SpeechToTextConfig(vad_threshold=1.5)
         with pytest.raises(ValueError):
             SpeechToTextConfig(vad_threshold=-0.1)
 
-    def test_min_chunk_gt_500(self):
-        with pytest.raises(ValueError):
-            SpeechToTextConfig(min_chunk_size=500)
-
     def test_post_init_privates(self):
-        c = SpeechToTextConfig(stream=False, enable_vad=False)
-        assert c._word_timestamps is False
+        c = SpeechToTextConfig(enable_vad=False)
         assert c._vad_filter is True
 
-        c2 = SpeechToTextConfig(stream=True, enable_vad=True)
-        assert c2._word_timestamps is True
+        c2 = SpeechToTextConfig(enable_vad=True)
         assert c2._vad_filter is False
 
 
