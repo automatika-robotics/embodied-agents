@@ -6,9 +6,7 @@ import numpy as np
 from collections import deque
 from math import ceil
 
-import msgpack
 from ..clients.model_base import ModelClient
-from agents.clients import RoboMLWSClient
 from ..config import SpeechToTextConfig
 from ..ros import (
     Audio,
@@ -112,15 +110,6 @@ class SpeechToText(ModelComponent):
                 "SpeechToText component requires a model_client or enable_local_model=True in SpeechToTextConfig."
             )
 
-        if (
-            self.config.stream
-            and model_client
-            and not isinstance(model_client, RoboMLWSClient)
-        ):
-            raise TypeError(
-                "SpeechToText component can only stream audio to the server when using RoboMLWebSocketClient. Please set stream to False in config or use a different client."
-            )
-
         self.model_client = model_client
         self._turn = 0  # id of the last turn heard
         self._signals: Optional[VoiceSignals] = None  # voice signals sent and heard
@@ -169,7 +158,7 @@ class SpeechToText(ModelComponent):
                 pause_duration_ms=self.config.pause_duration_ms,
                 # with turn model, short silnces are turn checked
                 max_silence_duration_ms=self.config.max_silence_duration_ms
-                if self.config.enable_turn_detection and not self.config.stream
+                if self.config.enable_turn_detection
                 else None,
                 speech_pad_ms=self.config.speech_pad_ms,
                 ncpu=self.config.ncpu_vad,
@@ -216,32 +205,20 @@ class SpeechToText(ModelComponent):
                     )
                 )
 
-            # initialize response buffer used for output when streaming input
-            if self.config.stream:
-                from ..utils.voice import HypothesisBuffer
+            # start transcription on a different thread
+            self.utterances = queue.Queue()
+            self.paused_speech = None  # the speech up to the user's last pause
+            self.turn_detector = None
+            if self.config.enable_turn_detection:
+                from ..utils.voice import TurnDetector
 
-                self.transcript_buffer: HypothesisBuffer = HypothesisBuffer()
-                self.result_partial: List = []
-                self.min_chunk_size = int(
-                    self.config._sample_rate
-                    * self.config.min_chunk_size
-                    / (1000 * self.config._block_size)
+                self.turn_detector = TurnDetector(
+                    load_model("smart_turn", self.config.turn_model_path)
                 )
-            else:
-                # start transcription on a different thread
-                self.utterances = queue.Queue()
-                self.paused_speech = None  # the speech up to the user's last pause
-                self.turn_detector = None
-                if self.config.enable_turn_detection:
-                    from ..utils.voice import TurnDetector
-
-                    self.turn_detector = TurnDetector(
-                        load_model("smart_turn", self.config.turn_model_path)
-                    )
-                self.transcription_thread = threading.Thread(
-                    target=self._transcribe_utterances, daemon=True
-                )
-                self.transcription_thread.start()
+            self.transcription_thread = threading.Thread(
+                target=self._transcribe_utterances, daemon=True
+            )
+            self.transcription_thread.start()
 
             # for signalling when the user starts speaking and hearing when the
             # agent reply starts and stops
@@ -260,9 +237,8 @@ class SpeechToText(ModelComponent):
             self.queue.put(None)  # wake the listening thread
             if self.listening_thread:
                 self.listening_thread.join()
-            if not self.config.stream:
-                self.utterances.put(None)
-                self.transcription_thread.join()
+            self.utterances.put(None)
+            self.transcription_thread.join()
             if self._signals:
                 self._signals.close()
                 self._signals = None
@@ -292,14 +268,8 @@ class SpeechToText(ModelComponent):
             language=self.config.language or "en",
             model_options=self.config.local_model_options,
         )
-        # Local STT does not support streaming
-        if self.config.stream:
-            self.get_logger().warning(
-                "Local STT model does not support streaming. Setting stream to False."
-            )
-            self.config.stream = False
 
-    def __stream_callback(  # noqa: C901
+    def __stream_callback(
         self, indata: bytes, frames: int, _, status
     ) -> Tuple[bytes, int]:
         """Stream callback function for processing audio
@@ -345,23 +315,12 @@ class SpeechToText(ModelComponent):
             if self.wake_word_triggered:
                 self.speech_buffer.append(indata)
 
-                # Send input if streaming enabled
-                if (
-                    self.config.stream
-                    and len(self.speech_buffer) >= self.min_chunk_size
-                ):
-                    self._execution_step(speech=self.speech_buffer)
-
         # otherwise store speech when vad is triggered
         elif self.vad_iterator.triggered:
             # The speech starts with the audio kept in lead buffer
             self.speech_buffer.extend(self.lead_buffer)
             self.lead_buffer.clear()
             self.speech_buffer.append(indata)
-
-            # Send input if streaming enabled
-            if self.config.stream and len(self.speech_buffer) >= self.min_chunk_size:
-                self._execution_step(speech=self.speech_buffer)
 
         # or keep the last audio while nobody speaks
         else:
@@ -421,7 +380,7 @@ class SpeechToText(ModelComponent):
             self.get_logger().debug("Speech ongoing")
         elif vad_output is VADStatus.PAUSE:
             # start transcription at a pause (in case the turn ends there)
-            if self.speech_buffer and not self.config.stream:
+            if self.speech_buffer:
                 self.paused_speech = self.speech_buffer.copy()
                 self.utterances.put((self.paused_speech, self._turn, None))
                 self._detect_turn_end(self.paused_speech)
@@ -438,23 +397,16 @@ class SpeechToText(ModelComponent):
             # Only send to STT if there is buffered speech
             if self.speech_buffer:
                 self._replying = True
-                if self.config.stream:
-                    # Send again in case last segment was shorter than min_chunk_size
-                    self._execution_step(speech=self.speech_buffer)
-                    # Send termination token
-                    self._execution_step(speech=[b"\r\n"])
-                    self.speech_buffer.clear()
-                else:
-                    # Hand the speech over with a new buffer for the next speech
-                    speech = self.speech_buffer
-                    self.speech_buffer = deque(maxlen=speech.maxlen)
-                    # speech upto last pause if pause was a turn
-                    self.utterances.put((
-                        self.paused_speech or speech,
-                        self._turn,
-                        self.get_ros_time(),
-                    ))
-                    self.paused_speech = None
+                # Hand the speech over with a new buffer for the next speech
+                speech = self.speech_buffer
+                self.speech_buffer = deque(maxlen=speech.maxlen)
+                # speech upto last pause if pause was a turn
+                self.utterances.put((
+                    self.paused_speech or speech,
+                    self._turn,
+                    self.get_ros_time(),
+                ))
+                self.paused_speech = None
 
     def _detect_turn_end(self, speech: deque) -> None:
         """Ask the turn model whether the user's turn is over at this pause"""
@@ -475,9 +427,9 @@ class SpeechToText(ModelComponent):
         self._signals.publish(VoiceSignal.USER_STARTED, self._turn)
         if not self._replying:
             return
-        # Interrupt after the wake phrase, with a streamed transcript, or when
-        # no speaker has said that it is speaking
-        if self.config.enable_wakeword or self.config.stream or not self._speaking:
+        # Interrupt after the wake phrase, or when no speaker has said that it
+        # is speaking
+        if self.config.enable_wakeword or not self._speaking:
             self._signals.publish(VoiceSignal.INTERRUPTED, self._turn)
         else:
             self._undecided = self._turn
@@ -526,34 +478,9 @@ class SpeechToText(ModelComponent):
             if ended and transcript:
                 self._publish(transcript, turn_id=turn, stamp=ended)
 
-    def _handle_websocket_streaming(self) -> Optional[List]:
-        """Handle streaming output from a websocket client"""
-        try:
-            message = self.resp_queue.get(block=True)
-            tokens = msgpack.unpackb(message)
-
-            # if termination token is not received then add to hypothesis
-            if not tokens == b"\r\n":
-                self.transcript_buffer.insert(tokens)
-                if newly_committed_words := self.transcript_buffer.flush():
-                    self.result_partial.extend(newly_committed_words)
-
-            # publish output when termination token received
-            else:
-                # Get any last words not currently confirmed in hypothesis
-                if remaining_words := self.transcript_buffer.complete():
-                    self.result_partial.extend(remaining_words)
-                complete_transcript = "".join(i[2] for i in self.result_partial)
-                self.get_logger().debug(complete_transcript)
-                self._publish({"output": complete_transcript})
-                # reset buffers
-                self.result_partial = []
-                self.transcript_buffer.reset()
-
-        except Exception as e:
-            self.get_logger().error(str(e))
-            # raise a fallback trigger via health status
-            self.health_status.set_fail_component()
+    def _handle_websocket_streaming(self):
+        """Not used -- audio is not streamed to the model."""
+        pass
 
     def _create_input(self, *_, **kwargs) -> Optional[Dict[str, Any]]:
         """Create inference input for SpeechToText models
@@ -585,14 +512,7 @@ class SpeechToText(ModelComponent):
         :param args:
         :param kwargs:
         """
-        # Check for direct speech before checking for triggers
-        if self.config.enable_vad and (speech := kwargs.get("speech")):
-            self.get_logger().debug(
-                f"Received speech from speech thread: {len(speech)}"
-            )
-        elif self.run_type is ComponentRunType.EVENT and (
-            trigger := kwargs.get("topic")
-        ):
+        if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             self.get_logger().debug(f"Received trigger on topic {trigger.name}")
             # Increase turn id as audio from a topic is a turn of its own
             self._turn += 1

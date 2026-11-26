@@ -1035,8 +1035,8 @@ class SpeechToTextConfig(ModelComponentConfig):
     """
     Configuration for a Speech-To-Text component.
 
-    This class defines the configuration options for speech transcription, voice activity detection,
-    wakeword detection, and audio streaming.
+    This class defines the configuration options for speech transcription, voice activity detection
+    and wakeword detection.
 
     --
     Local Model
@@ -1099,7 +1099,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     :param enable_turn_detection: Ask a turn model at each pause whether the user is done
                                   speaking. A turn it takes as unfinished ends only after
                                   `max_silence_duration_ms` of silence.
-                                  Only used if `enable_vad` is True and `stream` is False.
+                                  Only used if `enable_vad` is True.
                                   Defaults to False.
     :type enable_turn_detection: bool
 
@@ -1114,8 +1114,8 @@ class SpeechToTextConfig(ModelComponentConfig):
                                      and they are not answered.
                                      Matched without case and trailing punctuation. The
                                      defaults are English, give those of the language
-                                     spoken. Only used if `enable_vad` is True,
-                                     `enable_wakeword` is False and `stream` is False.
+                                     spoken. Only used if `enable_vad` is True and
+                                     `enable_wakeword` is False.
     :type non_interrupting_phrases: List[str]
 
     :param interrupt_after_ms: Speech (ms) longer than this interrupts a reply at once,
@@ -1180,20 +1180,6 @@ class SpeechToTextConfig(ModelComponentConfig):
     :param ncpu_wakeword: Number of CPU cores for Wakeword Detection (if `device_wakeword` is 'cpu').
                           Defaults to 1.
     :type ncpu_wakeword: int
-
-    --
-    Streaming
-    --
-    :param stream: Send audio as a stream to a persistent client (e.g., websockets).
-                   Requires `enable_vad` to be True.
-                   Useful for real-time transcription.
-                   Defaults to False.
-    :type stream: bool
-
-    :param min_chunk_size: Audio chunk size in ms to send when streaming.
-                       Requires `stream` to be True. Must be > 100 ms.
-                       Defaults to 2000.
-    :type min_chunk_size: int
 
     --
     Model Paths
@@ -1286,8 +1272,6 @@ class SpeechToTextConfig(ModelComponentConfig):
     mute_while_agent_speaks: bool = field(default=False)
     speech_pad_ms: int = field(default=320)
     speech_buffer_max_len: int = field(default=30000)
-    stream: bool = field(default=False)
-    min_chunk_size: int = field(default=2000, validator=base_validators.gt(500))
     device_vad: Literal["cpu", "cuda", "tensorrt"] = field(
         default="cpu", validator=base_validators.in_(["cpu", "cuda", "tensorrt"])
     )
@@ -1308,7 +1292,6 @@ class SpeechToTextConfig(ModelComponentConfig):
     _sample_rate: int = field(default=16000, alias="_sample_rate")
     _block_size: int = field(default=512, alias="_block_size")
     _vad_filter: bool = field(init=False, alias="_vad_filter")
-    _word_timestamps: bool = field(init=False, alias="_word_timestamps")
 
     @enable_wakeword.validator
     def _check_wakeword(self, _, value):
@@ -1318,17 +1301,8 @@ class SpeechToTextConfig(ModelComponentConfig):
                 "enable_vad (voice activity detection) must be set to True when enable_wakeword is set to True"
             )
 
-    @stream.validator
-    def _check_stream(self, _, value):
-        """Stream validator"""
-        if value and not self.enable_vad:
-            raise ValueError(
-                "enable_vad (voice activity detection) must be set to True when stream is set to True"
-            )
-
     def __attrs_post_init__(self):
         """Set values of undefined privates"""
-        self._word_timestamps = self.stream
         self._vad_filter = not self.enable_vad
 
     def _get_inference_params(self) -> Dict:
@@ -1339,7 +1313,6 @@ class SpeechToTextConfig(ModelComponentConfig):
             "language": self.language,
             "initial_prompt": self.initial_prompt,
             "max_new_tokens": self.max_new_tokens,
-            "word_timestamps": self._word_timestamps,
             "vad_filter": self._vad_filter,
         }
 
