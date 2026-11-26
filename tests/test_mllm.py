@@ -425,6 +425,21 @@ class TestMLLMStreamedQuery:
         receive("What do you see?", turn_id=7)
         assert mllm.publishers_dict["out"].publish.call_args.kwargs["turn_id"] == 7
 
+    def test_a_reply_is_prepared_on_an_interim_question(
+        self, mllm, receive, mock_model_client
+    ):
+        mllm._task = None  # set at configure
+        mllm.config.stream = True
+        mllm.config.interim_generation = True
+        mock_model_client.inference.return_value = {"output": iter(["A desk", "."])}
+        receive("What do you see?", done=False, turn_id=7)
+        mock_model_client.inference.assert_called_once()
+        mllm.publishers_dict["out"].publish.assert_not_called()
+        receive("What do you see?", turn_id=7)
+        mock_model_client.inference.assert_called_once()
+        pieces = mllm.publishers_dict["out"].publish.call_args_list
+        assert [piece.args[0] for piece in pieces] == ["A desk.", ""]
+
     def test_a_task_waits_for_the_end_of_a_streamed_question(
         self, mllm, receive, mock_model_client
     ):

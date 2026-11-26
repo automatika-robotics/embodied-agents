@@ -101,6 +101,13 @@ class TestRequest:
             "Yes.",
         ]
 
+    def test_a_turn_of_the_user_answered_anew_replaces_the_earlier_one(self):
+        history = ChatHistory()
+        history.add_turn("what time", turn_id=7)
+        history.add_reply("Soon.")
+        history.add_turn("what time is it", turn_id=7)
+        assert [turn.utterance for turn in history.turns] == ["what time is it"]
+
     def test_reset_keeps_the_system_prompt(self):
         history = conversation(2, system="sys")
         history.reset()

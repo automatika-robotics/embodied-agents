@@ -1,44 +1,46 @@
 import json
-from pathlib import Path
-from typing import Any, Optional, Union, Callable, List, Dict, MutableMapping, Sequence
+import threading
 from functools import partial
+from pathlib import Path
+from typing import Any, Callable, Dict, List, MutableMapping, Optional, Sequence, Union
 
 from ..callbacks import TextCallback
+from ..clients import GenericHTTPClient, OllamaClient, RoboMLWSClient
 from ..clients.db_base import DBClient
 from ..clients.model_base import ModelClient
-from ..clients import OllamaClient, GenericHTTPClient, RoboMLWSClient
 from ..config import LLMConfig
 from ..ros import (
     ActionPhase,
     ActionReturnType,
-    component_action,
-    FixedInput,
-    Event,
-    String,
-    Topic,
-    DetectionsMultiSource,
+    BaseComponent,
     Detections,
     Detections3D,
-    StreamingString,
-    BaseComponent,
+    DetectionsMultiSource,
+    Event,
     ExternalProcessorType,
-    run_external_processor,
+    FixedInput,
+    StreamingString,
+    String,
+    Topic,
     VoiceSignal,
+    component_action,
+    run_external_processor,
 )
 from ..utils import (
     ChatHistory,
+    HeldReply,
     decode_json_values,
     estimate_tokens,
+    get_prompt_template,
     matches_phrase,
     resolve_history_budget,
-    get_prompt_template,
-    validate_func_args,
     strip_think_tokens,
+    validate_func_args,
 )
 from ..utils.local_models import default_local_model
 from ..utils.voice_signals import VoiceSignals
-from .model_component import ModelComponent
 from .component_base import ComponentRunType
+from .model_component import ModelComponent
 
 
 class LLM(ModelComponent):
@@ -142,6 +144,8 @@ class LLM(ModelComponent):
         self._interrupted_before = 0  # turn the user started on last interruption
         self._spoken_turn = 0  # turn of the last reply a speaker started
         self._signals: Optional[VoiceSignals] = None  # for hearing voice signals
+        self._prepared: Optional[HeldReply] = None  # reply held for an interim text
+        self._reply_lock = threading.Lock()  # keeps a held reply in order
 
         super().__init__(
             inputs,
@@ -191,6 +195,16 @@ class LLM(ModelComponent):
         if self.db_client:
             self.db_client.check_connection()
             self.db_client.initialize()
+
+        # A reply streamed by a websocket server cannot be held
+        if self.config.interim_generation and isinstance(
+            self.model_client, RoboMLWSClient
+        ):
+            self.get_logger().warning(
+                "interim_generation is not available with RoboMLWSClient. "
+                "Setting interim_generation to False."
+            )
+            self.config.interim_generation = False
 
         # initialize response buffers used for streaming
         if self.config.stream:
@@ -622,7 +636,21 @@ class LLM(ModelComponent):
             if msg.turn_id or not self._turn:
                 self.history.set_reply(msg.text, msg.turn_id)
 
-    def __process_stream_token(self, token: str, turn: int):
+    def __publish_part(
+        self, text: str, turn: int, held: Optional[HeldReply], done: bool = False
+    ):
+        """Publishes a part of a streamed reply, or holds it back with the reply"""
+        publish = partial(
+            self._publish, {"output": text}, stream=True, done=done, turn_id=turn
+        )
+        if held and held.parts is not None:
+            held.parts.append(publish)
+        else:
+            publish()
+
+    def __process_stream_token(
+        self, token: str, turn: int, held: Optional[HeldReply] = None
+    ):
         """
         Processes a single token from a stream based on the break_character config.
         """
@@ -649,24 +677,22 @@ class LLM(ModelComponent):
             self.result_partial.append(token)
             if self.config.break_character in token:
                 self.result_complete += self.result_partial
-                self._publish(
-                    {"output": "".join(self.result_partial)},
-                    stream=True,
-                    done=False,
-                    turn_id=turn,
-                )
+                self.__publish_part("".join(self.result_partial), turn, held)
                 self.result_partial = []
         else:
             self.result_complete.append(token)
             # Publish tokens as they arrive
-            self._publish({"output": token}, stream=True, done=False, turn_id=turn)
+            self.__publish_part(token, turn, held)
             self.result_partial = []
 
-    def __finalize_stream(self, turn: int):
+    def __finalize_stream(self, turn: int, held: Optional[HeldReply] = None):
         """
         Finalizes the stream by publishing any remaining partial results and
         appending the complete message to the message history.
         """
+        # A held reply to a text the user went on from leaves nothing
+        if held and held.dropped:
+            return
         if self._in_think_block:
             self.get_logger().warning(
                 "Model output was an unterminated <think> block — generation"
@@ -682,7 +708,7 @@ class LLM(ModelComponent):
         self.result_complete = []
 
         # Mark the end of the reply, with what remains of it or an empty text
-        self._publish({"output": rest}, stream=True, turn_id=turn)
+        self.__publish_part(rest, turn, held, done=True)
 
     def _handle_websocket_streaming(self) -> Optional[List]:
         """Handle streaming output from a websocket client"""
@@ -700,7 +726,7 @@ class LLM(ModelComponent):
             self.health_status.set_fail_algorithm()
 
     def __handle_streaming_generator(
-        self, result: MutableMapping, turn: int
+        self, result: MutableMapping, turn: int, held: Optional[HeldReply] = None
     ) -> Optional[List]:
         """Handle streaming output"""
         stream = result["output"]
@@ -708,27 +734,33 @@ class LLM(ModelComponent):
         self._in_think_block = self._swallow_stream_ws = False
         try:
             for token in stream:
-                # if the user interrupted end reply here
-                if turn and turn < self._interrupted_before:
-                    self._publish({"output": ""}, stream=True, turn_id=turn)
-                    return
-                # Handle ollama client result format
-                if isinstance(self.model_client, OllamaClient):
-                    token = token["message"]["content"]
-                # Handle OpenAI style API result format
-                elif isinstance(self.model_client, GenericHTTPClient):
-                    token = token["choices"][0]["delta"]["content"]
-                self.__process_stream_token(token, turn)
+                # A held reply is released or dropped between two tokens
+                with self._reply_lock:
+                    if held and held.dropped:
+                        return
+                    # if the user interrupted end reply here
+                    if turn and turn < self._interrupted_before:
+                        self.__publish_part("", turn, held, done=True)
+                        return
+                    # Handle ollama client result format
+                    if isinstance(self.model_client, OllamaClient):
+                        token = token["message"]["content"]
+                    # Handle OpenAI style API result format
+                    elif isinstance(self.model_client, GenericHTTPClient):
+                        token = token["choices"][0]["delta"]["content"]
+                    self.__process_stream_token(token, turn, held)
 
             # finalize stream after the generator is exhausted
-            self.__finalize_stream(turn)
+            with self._reply_lock:
+                self.__finalize_stream(turn, held)
         except Exception as e:
             self.get_logger().error(str(e))
             # raise a fallback trigger via health status
             self.health_status.set_fail_algorithm()
             # Finalize a broken stream
             if self.result_complete or self.result_partial:
-                self.__finalize_stream(turn)
+                with self._reply_lock:
+                    self.__finalize_stream(turn, held)
             self._in_think_block = False
             self._swallow_stream_ws = False
         finally:
@@ -744,24 +776,45 @@ class LLM(ModelComponent):
         :param kwargs:
         """
 
-        # Do not process incomplete streams
         msg = kwargs.get("msg")
-        if not getattr(msg, "done", True):
-            return
+        done = getattr(msg, "done", True)
+        text = getattr(msg, "data", "")
         turn = getattr(msg, "turn_id", 0)
-        # A text of a later turn interrupts the replies to the turns before it
-        self._interrupted_before = max(self._interrupted_before, turn)
         # Whether the user interrupted before hearing any of the reply to what
         # they said last. Only known with a speaker that reports its speech
-        interrupted = 0 < self._turn < self._interrupted_before
-        kwargs["unheard"] = interrupted and self._spoken_turn not in (0, self._turn)
-        self._turn = turn
+        interrupted = 0 < self._turn < max(self._interrupted_before, turn)
+        unheard = interrupted and self._spoken_turn not in (0, self._turn)
+        with self._reply_lock:
+            held = self._prepared
+            # the reply prepared for this text, if there is one
+            prepared = held if held and (held.turn, held.text) == (turn, text) else None
+            # Do not process incomplete streams
+            if not done and (
+                getattr(msg, "stream", False)
+                or not self.config.interim_generation
+                or prepared
+                or turn < self._turn
+                or (turn == self._turn and not held)
+                or unheard
+                or self._should_reset_chat(text)
+            ):
+                return
+            # The turn is over with the text its reply was prepared for
+            if prepared:
+                prepared.release()
+                self._prepared = None
+                return
+            # A reply prepared for another text is dropped
+            if held:
+                held.dropped = True
+            self._prepared = held = None if done else HeldReply(turn, text)
+            self._turn = turn
+        # A text of a later turn interrupts the replies to the turns before it
+        self._interrupted_before = max(self._interrupted_before, turn)
+        kwargs["unheard"] = unheard
 
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
-            if trigger:
-                self.get_logger().debug(f"Received trigger on topic {trigger.name}")
-            else:
-                self.get_logger().debug("Got triggered by an event")
+            self.get_logger().debug(f"Received trigger on topic {trigger.name}")
             if self._should_reset_chat(
                 self.trig_callbacks[trigger.name].get_output(whole=True)
             ):
@@ -785,7 +838,7 @@ class LLM(ModelComponent):
 
         if result:
             if self.config.stream:
-                self.__handle_streaming_generator(result, turn)
+                self.__handle_streaming_generator(result, turn, held)
                 return
 
             result["output"] = self._strip_think_tokens(result["output"])

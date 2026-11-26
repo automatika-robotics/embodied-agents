@@ -6,6 +6,7 @@ import threading
 import pytest
 from unittest.mock import MagicMock, PropertyMock, patch
 
+from agents.clients import RoboMLWSClient
 from agents.config import LLMConfig
 from agents.ros import StreamingString, Topic, VoiceSignal
 from agents.components.llm import LLM
@@ -1223,6 +1224,211 @@ class TestLLMInterruption:
             {"role": "assistant", "content": "One."},
             {"role": "user", "content": "Second."},
         ]
+
+
+class TestLLMInterimGeneration:
+    """With `interim_generation` the reply is prepared on an interim text of the
+    user's turn and held until the turn is over"""
+
+    @pytest.fixture
+    def llm(self, llm):
+        llm.config.stream = True
+        llm.config.interim_generation = True
+        llm.config.chat_history = True
+        llm._in_think_block = False
+        llm._swallow_stream_ws = False
+        llm.result_partial = []
+        llm.result_complete = []
+        return llm
+
+    @staticmethod
+    def _streams(mock_model_client, *replies):
+        """The model streams these replies, one for each call"""
+        replies = iter(replies)
+        mock_model_client.inference.side_effect = lambda _: {
+            "output": iter(next(replies))
+        }
+
+    @staticmethod
+    def _asked(mock_model_client):
+        """What the model was asked, one text for each call"""
+        return [
+            call.args[0]["query"][-1]["content"]
+            for call in mock_model_client.inference.call_args_list
+        ]
+
+    @staticmethod
+    def _published(llm):
+        """The texts published, as (text, turn, done)"""
+        return [
+            (call.args[0], call.kwargs["turn_id"], call.kwargs["done"])
+            for call in llm.publishers_dict["out"].publish.call_args_list
+        ]
+
+    def test_the_reply_to_an_interim_text_is_held(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Noon", "."])
+        receive("What time is it?", done=False, turn_id=7)
+        assert self._asked(mock_model_client) == ["What time is it?"]
+        llm.publishers_dict["out"].publish.assert_not_called()
+
+    def test_it_is_published_when_the_turn_ends_with_the_same_text(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Noon", "."])
+        receive("What time is it?", done=False, turn_id=7)
+        receive("What time is it?", turn_id=7)
+        assert self._asked(mock_model_client) == ["What time is it?"]
+        assert self._published(llm) == [("Noon.", 7, False), ("", 7, True)]
+        assert llm.history.current.replies == [
+            {"role": "assistant", "content": "Noon."}
+        ]
+
+    def test_a_turn_that_ends_with_another_text_is_answered_anew(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Soon", "."], ["Noon", "."])
+        receive("What time", done=False, turn_id=7)
+        receive("What time is it?", turn_id=7)
+        assert self._asked(mock_model_client) == ["What time", "What time is it?"]
+        assert self._published(llm) == [("Noon.", 7, False), ("", 7, True)]
+        # nothing is left of the reply that was dropped
+        assert [turn.utterance for turn in llm.history.turns] == ["What time is it?"]
+        assert llm.history.current.replies == [
+            {"role": "assistant", "content": "Noon."}
+        ]
+
+    def test_a_newer_interim_text_has_the_reply_prepared_anew(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Soon", "."], ["Noon", "."])
+        receive("What time", done=False, turn_id=7)
+        receive("What time is it?", done=False, turn_id=7)
+        llm.publishers_dict["out"].publish.assert_not_called()
+        receive("What time is it?", turn_id=7)
+        assert self._asked(mock_model_client) == ["What time", "What time is it?"]
+        assert self._published(llm) == [("Noon.", 7, False), ("", 7, True)]
+
+    def test_the_same_interim_text_again_leaves_the_reply_alone(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Noon", "."])
+        receive("What time is it?", done=False, turn_id=7)
+        receive("What time is it?", done=False, turn_id=7)
+        receive("What time is it?", turn_id=7)
+        assert self._asked(mock_model_client) == ["What time is it?"]
+        assert self._published(llm) == [("Noon.", 7, False), ("", 7, True)]
+
+    def test_a_reply_released_while_it_is_generated_goes_on_as_it_comes(
+        self, llm, receive, mock_model_client
+    ):
+        held, go_on = threading.Event(), threading.Event()
+
+        def slow():
+            yield from ["One", "."]
+            held.set()
+            go_on.wait(2)
+            yield from [" Two", "."]
+
+        mock_model_client.inference.return_value = {"output": slow()}
+        interim = threading.Thread(
+            target=receive,
+            args=("Tell me a story.",),
+            kwargs={"done": False, "turn_id": 7},
+        )
+        interim.start()
+        assert held.wait(2)
+        llm.publishers_dict["out"].publish.assert_not_called()
+        receive("Tell me a story.", turn_id=7)
+        assert self._published(llm) == [("One.", 7, False)]
+        go_on.set()
+        interim.join(2)
+        assert self._published(llm) == [
+            ("One.", 7, False),
+            (" Two.", 7, False),
+            ("", 7, True),
+        ]
+
+    def test_a_reply_dropped_while_it_is_generated_is_stopped(
+        self, llm, receive, mock_model_client
+    ):
+        closed = []
+        held, go_on = threading.Event(), threading.Event()
+
+        def slow():
+            try:
+                yield from ["Soon", "."]
+                held.set()
+                go_on.wait(2)
+                yield from [" Very", " soon", "."]
+            finally:
+                closed.append(True)
+
+        replies = iter([slow(), iter(["Noon", "."])])
+        mock_model_client.inference.side_effect = lambda _: {"output": next(replies)}
+        interim = threading.Thread(
+            target=receive, args=("What time",), kwargs={"done": False, "turn_id": 7}
+        )
+        interim.start()
+        assert held.wait(2)
+        receive("What time is it?", turn_id=7)
+        go_on.set()
+        interim.join(2)
+        assert closed == [True]
+        assert self._published(llm) == [("Noon.", 7, False), ("", 7, True)]
+        assert [turn.utterance for turn in llm.history.turns] == ["What time is it?"]
+        assert llm.history.current.replies == [
+            {"role": "assistant", "content": "Noon."}
+        ]
+
+    def test_an_interim_text_that_comes_after_the_end_of_its_turn_is_let_go(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Noon", "."])
+        receive("What time is it?", turn_id=7)
+        receive("What time", done=False, turn_id=7)
+        assert self._asked(mock_model_client) == ["What time is it?"]
+
+    def test_without_it_an_interim_text_is_not_answered(
+        self, llm, receive, mock_model_client
+    ):
+        llm.config.interim_generation = False
+        receive("What time is it?", done=False, turn_id=7)
+        mock_model_client.inference.assert_not_called()
+
+    def test_the_reset_phrase_acts_when_the_turn_is_over(
+        self, llm, receive, mock_model_client
+    ):
+        llm.history.add_turn("old")
+        llm.history.add_reply("fine")
+        receive("chat reset", done=False, turn_id=7)
+        assert len(llm.history.turns) == 1
+        receive("chat reset", turn_id=7)
+        assert llm.history.request() == []
+        mock_model_client.inference.assert_not_called()
+
+    def test_a_turn_answered_with_the_one_before_it_is_not_prepared(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Hi", "."], ["It", "."], ["Paris", "."])
+        receive("Hello.", turn_id=6)
+        llm._voice_signal_callback(
+            VoiceSignal.convert(VoiceSignal.AGENT_STARTED, turn_id=6)
+        )
+        receive("What is the capital", turn_id=7)
+        # the user goes on before any of the reply is spoken
+        receive("of France?", done=False, turn_id=8)
+        assert self._asked(mock_model_client) == ["Hello.", "What is the capital"]
+        receive("of France?", turn_id=8)
+        assert self._asked(mock_model_client)[-1] == "What is the capital of France?"
+
+    def test_a_reply_streamed_by_a_websocket_server_is_not_held(self, llm):
+        llm.model_client = MagicMock(spec=RoboMLWSClient)
+        type(llm.model_client).context_length = PropertyMock(return_value=None)
+        with patch.object(ModelComponent, "custom_on_configure"):
+            llm.custom_on_configure()
+        assert llm.config.interim_generation is False
 
 
 class TestLLMWarmup:

@@ -94,6 +94,23 @@ class Turn:
         return f"[{count} image{plural}{origin} omitted]"
 
 
+@define
+class HeldReply:
+    """A reply prepared on an interim text, held until the user's turn is over"""
+
+    turn: int
+    text: str  # the interim query text it answers
+    # the publishing calls for reply parts held back, None once released
+    parts: Optional[List[Callable]] = field(factory=list)
+    dropped: bool = False  # the user went on, the reply is not used
+
+    def release(self) -> None:
+        """Publishes what was held back, the rest is published as it comes"""
+        for publish in self.parts or []:
+            publish()
+        self.parts = None
+
+
 class ChatHistory:
     """The conversation a model component keeps, and the requests built from it.
 
@@ -141,8 +158,8 @@ class ChatHistory:
         image_sources: Sequence[str] = (),
         turn_id: int = 0,
     ) -> Turn:
-        """Start a turn. A previous turn that never got a reply is dropped
-        first.
+        """Start a turn. A previous turn that never got a reply, or that is
+        this same turn of the user answered anew, is dropped first.
 
         :param utterance: What the user said
         :param content: What to send for this call in its place, defaults to
@@ -151,7 +168,8 @@ class ChatHistory:
         :param image_sources: Where the images came from, e.g. topic names
         :return: The new turn
         """
-        if self.turns and not self.turns[-1].answered:
+        last = self.turns[-1] if self.turns else None
+        if last and (not last.answered or (turn_id and last.turn_id == turn_id)):
             self.turns.pop()
         turn = Turn(
             utterance=utterance,

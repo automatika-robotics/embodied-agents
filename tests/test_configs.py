@@ -33,6 +33,14 @@ class TestLLMConfig:
         c = LLMConfig(history_size=1)
         assert c.history_size == 1
 
+    def test_interim_generation_requires_stream(self):
+        with pytest.raises(ValueError):
+            LLMConfig(interim_generation=True)
+        config = LLMConfig(stream=True, interim_generation=True)
+        # Multiprocess launch path: config survives a JSON round trip
+        rebuilt = LLMConfig(**json.loads(config.to_json()))
+        assert rebuilt.interim_generation
+
     def test_session_history_is_not_negative(self):
         from agents.config import CortexConfig
 
