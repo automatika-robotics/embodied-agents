@@ -1112,7 +1112,8 @@ class SpeechToTextConfig(ModelComponentConfig):
                                 marked not done, on `StreamingString` outputs. The text
                                 of the whole turn follows when the turn is over and
                                 replaces it. Lets a reply be prepared before the turn
-                                is over.
+                                is over; a `pause_duration_ms` of about 100 gives it
+                                the earliest start.
                                 Only used if `enable_vad` is True.
                                 Defaults to False.
     :type interim_transcripts: bool
