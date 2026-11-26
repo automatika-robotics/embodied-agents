@@ -34,7 +34,7 @@ class StreamingStringCallback(TextCallback):
 
     def callback(self, msg) -> None:
         # self.msg is the previous message unless the stream is new or completed
-        if getattr(self.msg, "done", True):
+        if getattr(self.msg, "done", True) or not msg.stream:
             self._stream_text = ""
         self._stream_text += msg.data
         super().callback(msg)

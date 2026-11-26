@@ -1096,6 +1096,15 @@ class SpeechToTextConfig(ModelComponentConfig):
                               Defaults to 200.
     :type pause_duration_ms: int
 
+    :param interim_transcripts: Publish what the user has said so far at each pause,
+                                marked not done, on `StreamingString` outputs. The text
+                                of the whole turn follows when the turn is over and
+                                replaces it. Lets a reply be prepared before the turn
+                                is over.
+                                Only used if `enable_vad` is True.
+                                Defaults to False.
+    :type interim_transcripts: bool
+
     :param enable_turn_detection: Ask a turn model at each pause whether the user is done
                                   speaking. A turn it takes as unfinished ends only after
                                   `max_silence_duration_ms` of silence.
@@ -1250,6 +1259,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     wakeword_phrase: Union[str, List[str]] = field(default="ok robot")
     min_silence_duration_ms: int = field(default=500)
     pause_duration_ms: int = field(default=200)
+    interim_transcripts: bool = field(default=False)
     enable_turn_detection: bool = field(default=False)
     max_silence_duration_ms: int = field(default=3000)
     non_interrupting_phrases: List[str] = field(

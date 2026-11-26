@@ -106,6 +106,20 @@ def test_streaming_string_ui_content_says_when_the_stream_is_done():
     assert callback._get_ui_content() == {"data": "Bye", "done": False}
 
 
+def test_a_text_that_is_not_streamed_replaces_an_unfinished_one():
+    """An interim transcript is whole, the text after it is not appended to it"""
+    from agents.callbacks import StreamingStringCallback
+    from agents.ros import StreamingString
+
+    callback = StreamingStringCallback(Topic(name="heard", msg_type="StreamingString"))
+
+    callback.callback(StreamingString.convert("Turn on", done=False))
+    callback.callback(StreamingString.convert("Turn on the", done=False))
+    assert callback._get_ui_content() == {"data": "Turn on the", "done": False}
+    callback.callback(StreamingString.convert("Turn on the light.", done=True))
+    assert callback._get_output(whole=True) == "Turn on the light."
+
+
 def test_log_starts_a_new_entry_for_each_stream():
     """Streams that follow each other stay separate entries in the log"""
     pytest.importorskip("fasthtml")

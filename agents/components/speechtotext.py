@@ -458,7 +458,8 @@ class SpeechToText(ModelComponent):
 
     def _transcribe_utterances(self) -> None:
         """Transcribes the user's speech at a pause and at the end of a turn, one at
-        a time and in order, and publishes the transcript when the turn has ended"""
+        a time and in order, and publishes the transcript when the turn has ended or
+        at a pause."""
         heard, transcript = None, None
         while (utterance := self.utterances.get()) is not None:
             speech, turn, ended = utterance
@@ -477,6 +478,20 @@ class SpeechToText(ModelComponent):
                     continue
             if ended and transcript:
                 self._publish(transcript, turn_id=turn, stamp=ended)
+            # At a pause send the text so far, unless the user has gone on or
+            # the turn is yet to be judged
+            elif (
+                self.config.interim_transcripts
+                and transcript
+                and transcript["output"]
+                and speech is self.paused_speech
+                and turn != self._undecided
+            ):
+                for publisher in self.publishers_dict.values():
+                    if publisher.output_topic.msg_type is StreamingString:
+                        publisher.publish(
+                            transcript["output"], done=False, turn_id=turn
+                        )
 
     def _handle_websocket_streaming(self):
         """Not used -- audio is not streamed to the model."""

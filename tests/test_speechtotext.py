@@ -299,6 +299,89 @@ class TestSTTEndOfSpeech:
         assert heard == [b"one", b"onetwo"]
         stt.publishers_dict["out"].publish.assert_called_once()
 
+    @pytest.fixture
+    def interim(self, stt, mock_model_client):
+        """The listener with interim transcripts on and a StreamingString output"""
+        stt.config.interim_transcripts = True
+        stt.publishers_dict["out"].output_topic = Topic(
+            name="text", msg_type="StreamingString"
+        )
+        stt._turn = 8
+        mock_model_client.inference.side_effect = lambda _: {"output": "text"}
+        return stt
+
+    def test_the_text_so_far_is_published_at_a_pause_marked_not_done(self, interim):
+        self._pause(interim, b"aaa")
+        self._transcribe(interim)
+
+        interim.publishers_dict["out"].publish.assert_called_once_with(
+            "text", done=False, turn_id=8
+        )
+
+    def test_the_whole_text_follows_at_the_end_of_the_turn(
+        self, interim, mock_model_client
+    ):
+        publish = interim.publishers_dict["out"].publish
+
+        def end_the_turn(*_, done=True, **__):
+            # the turn ends once its interim text is out
+            if not done:
+                self._end_of_speech(interim, b"quiet")
+                interim.utterances.put(None)
+
+        publish.side_effect = end_the_turn
+        self._pause(interim, b"aaa")
+        interim._transcribe_utterances()
+
+        mock_model_client.inference.assert_called_once()
+        published = [
+            (c.args, c.kwargs.get("done", True)) for c in publish.call_args_list
+        ]
+        assert published == [(("text",), False), (("text",), True)]
+        assert publish.call_args.kwargs["stamp"] is interim.get_ros_time.return_value
+
+    def test_no_text_is_published_at_a_pause_after_which_the_user_went_on(
+        self, interim
+    ):
+        self._pause(interim, b"one")
+        interim._SpeechToText__process_vad_output(VADStatus.RESUME)
+        self._transcribe(interim)
+
+        interim.publishers_dict["out"].publish.assert_not_called()
+
+    def test_a_turn_yet_to_be_judged_has_no_interim_text(self, interim):
+        interim._undecided = 8
+        self._pause(interim, b"aaa")
+        self._transcribe(interim)
+
+        interim.publishers_dict["out"].publish.assert_not_called()
+
+    def test_an_empty_text_is_not_published_at_a_pause(
+        self, interim, mock_model_client
+    ):
+        mock_model_client.inference.side_effect = lambda _: {"output": ""}
+        self._pause(interim, b"aaa")
+        self._transcribe(interim)
+
+        interim.publishers_dict["out"].publish.assert_not_called()
+
+    def test_a_string_output_gets_only_the_whole_text(self, stt):
+        stt.config.interim_transcripts = True
+        self._pause(stt, b"aaa")
+        self._transcribe(stt)
+        stt.publishers_dict["out"].publish.assert_not_called()
+
+        self._end_of_speech(stt, b"quiet")
+        self._transcribe(stt)
+        stt.publishers_dict["out"].publish.assert_called_once()
+
+    def test_without_interim_transcripts_nothing_is_published_at_a_pause(self, interim):
+        interim.config.interim_transcripts = False
+        self._pause(interim, b"aaa")
+        self._transcribe(interim)
+
+        interim.publishers_dict["out"].publish.assert_not_called()
+
 
 class TestSTTTurnDetection:
     """What the listener does with the turn model's answer at a pause"""

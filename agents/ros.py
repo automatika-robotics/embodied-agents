@@ -292,6 +292,8 @@ class StreamingString(SupportedType):
 
     This type represents a string that is being streamed (e.g., token by token from an LLM).
     It contains fields to indicate if the stream is active and if the transmission is complete.
+    A text that is neither streamed nor complete is interim, and the next text
+    replaces it.
     In a spoken conversation it also carries the user's turn the text belongs to and, when
     known, who spoke, in which language and in what tone.
 
