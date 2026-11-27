@@ -43,10 +43,14 @@ class StreamingStringCallback(TextCallback):
         coalesced chunks, and whether the stream is done."""
         return {"data": self._stream_text, "done": self.msg.done}
 
-    def _get_output(self, whole: bool = False, **_) -> Optional[str]:
+    def _get_output(
+        self, whole: bool = False, templated: bool = True, **_
+    ) -> Optional[str]:
         """Gets text.
         :param whole: Get the full text of the current stream, with the template
             of the topic applied, instead of its latest chunk
+        :param templated: Whether the template of the topic is applied to the full
+            text
         :rtype: str | None
         """
 
@@ -58,7 +62,7 @@ class StreamingStringCallback(TextCallback):
             return self.msg
         if whole:
             # get text thus far with template applied to it
-            if self._template:
+            if self._template and templated:
                 return self._template.render({
                     "speaker": self.msg.speaker,
                     self.input_topic.name: self._stream_text,

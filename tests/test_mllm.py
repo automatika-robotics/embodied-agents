@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 from agents.config import MLLMConfig
 from agents.ros import Topic, Image, StreamingString
 from agents.components.mllm import MLLM
+from agents.utils import get_prompt_template
+from std_msgs.msg import String as ROSString
 from tests.conftest import mock_component_internals
 from tests.test_vision import _SyntheticCamera, _callback, _image, _warnings
 
@@ -374,8 +376,25 @@ class TestMLLMChatReset:
         mllm.callbacks = {}
 
         mllm._task = None  # set at configure
-        mllm._execution_step(topic=trigger)
+        mllm._execution_step(topic=trigger, msg=ROSString(data="chat reset"))
         assert mllm.history.request() == [system]
+
+    def test_with_a_task_the_phrase_is_read_without_the_template_of_the_topic(
+        self, mllm
+    ):
+        mllm.config.chat_history = True
+        mllm.history.add_turn("old")
+        mllm.history.add_reply("fine")
+        trigger = Topic(name="text_in", msg_type="StreamingString")
+        callback = trigger.msg_type.callback(trigger)
+        callback._template = get_prompt_template("{{ speaker }} says: {{ text_in }}")
+        callback.callback(StreamingString.convert("chat reset", speaker="ana"))
+        mllm.trig_callbacks = {"text_in": callback}
+        mllm.callbacks = {}
+
+        mllm._task = "general"
+        mllm._execution_step(topic=trigger, msg=callback.msg)
+        assert mllm.history.request() == []
 
 
 class TestMLLMStreamedQuery:

@@ -12,6 +12,7 @@ from agents.ros import StreamingString, Topic, VoiceSignal
 from agents.components.llm import LLM
 from agents.components.model_component import ModelComponent
 from agents.utils import get_prompt_template
+from std_msgs.msg import String as ROSString
 from tests.conftest import mock_component_internals
 
 
@@ -120,7 +121,7 @@ class TestLLMCreateInput:
         llm.trig_callbacks = {"in": mock_cb}
         llm.callbacks = {}
 
-        llm._execution_step(topic=trigger)
+        llm._execution_step(topic=trigger, msg=ROSString(data="chat reset"))
         assert llm.history.request() == []
 
     def test_chat_reset_keeps_the_system_prompt(self, llm):
@@ -135,7 +136,7 @@ class TestLLMCreateInput:
         llm.trig_callbacks = {"in": mock_cb}
         llm.callbacks = {}
 
-        llm._execution_step(topic=trigger)
+        llm._execution_step(topic=trigger, msg=ROSString(data="chat reset"))
         assert llm.history.request() == [system]
 
     @pytest.mark.parametrize("phrase", ["Chat reset.", "CHAT RESET!", " chat reset "])
@@ -149,13 +150,29 @@ class TestLLMCreateInput:
         llm.trig_callbacks = {"in": mock_cb}
         llm.callbacks = {}
 
-        llm._execution_step(topic=trigger)
+        llm._execution_step(topic=trigger, msg=ROSString(data=phrase))
+        assert llm.history.request() == []
+
+    def test_chat_reset_with_a_template_on_a_string_topic(self, llm):
+        llm.config.chat_history = True
+        llm.history.add_turn("old")
+        llm.history.add_reply("fine")
+        trigger = Topic(name="in", msg_type="String")
+        callback = trigger.msg_type.callback(trigger)
+        callback._template = get_prompt_template("Answer briefly: {{ in }}")
+        callback.callback(ROSString(data="chat reset"))
+        llm.trig_callbacks = {"in": callback}
+        llm.callbacks = {}
+
+        llm._execution_step(topic=trigger, msg=callback.msg)
         assert llm.history.request() == []
 
     def test_a_reset_is_not_a_missing_input(self, llm, mock_model_client):
         llm.config.chat_history = True
 
-        llm._execution_step(topic=_ask(llm, "chat reset"))
+        llm._execution_step(
+            topic=_ask(llm, "chat reset"), msg=ROSString(data="chat reset")
+        )
 
         mock_model_client.inference.assert_not_called()
         llm.get_logger().warning.assert_not_called()
@@ -609,6 +626,19 @@ class TestLLMStreamedQuery:
         receive("chat", stream=True, done=False)
         receive(" reset", stream=True, done=True)
         assert llm.history.request() == []
+        mock_model_client.inference.assert_not_called()
+
+    def test_the_reset_phrase_is_read_without_the_template_of_the_topic(
+        self, llm, receive, mock_model_client
+    ):
+        llm.config.chat_history = True
+        template = "{% if speaker %}{{ speaker }} says: {% endif %}{{ in }}"
+        llm.trig_callbacks["in"]._template = get_prompt_template(template)
+        for said in ({"speaker": "ana"}, {"stream": True}):
+            llm.history.add_turn("old")
+            llm.history.add_reply("fine")
+            receive("chat reset", **said)
+            assert llm.history.request() == []
         mock_model_client.inference.assert_not_called()
 
     def test_the_reply_carries_the_turn_of_the_text_it_answers(self, llm, receive):

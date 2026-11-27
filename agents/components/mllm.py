@@ -749,9 +749,15 @@ class MLLM(DepthLiftMixin, LLM):
             if not trigger:
                 return
             self.get_logger().debug(f"Received trigger on topic {trigger.name}")
-            if self._should_reset_chat(
-                self.trig_callbacks[trigger.name].get_output(whole=True)
-            ):
+            # The reset phrase is matched with the text as it arrived
+            said = (
+                self.trig_callbacks[trigger.name].get_output(
+                    whole=True, templated=False
+                )
+                if trigger.msg_type is StreamingString
+                else getattr(msg, "data", None)
+            )
+            if self._should_reset_chat(said):
                 self.history.reset()
                 self.get_logger().debug("Chat history reset by the reset phrase")
                 return
