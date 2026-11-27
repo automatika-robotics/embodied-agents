@@ -588,6 +588,18 @@ class TestLLMStreamedQuery:
         receive(" is it?", stream=True, done=True)
         assert self._asked(mock_model_client) == ["Answer briefly: What time is it?"]
 
+    def test_the_template_of_the_topic_can_name_the_speaker(
+        self, llm, receive, mock_model_client
+    ):
+        template = "{% if speaker %}{{ speaker }} says: {% endif %}{{ in }}"
+        llm.trig_callbacks["in"]._template = get_prompt_template(template)
+        receive("What time is it?", speaker="ana")
+        receive("And the date?")
+        assert self._asked(mock_model_client) == [
+            "ana says: What time is it?",
+            "And the date?",
+        ]
+
     def test_the_reset_phrase_is_read_from_the_whole_text(
         self, llm, receive, mock_model_client
     ):

@@ -146,7 +146,7 @@ class TestStreamedInput:
 
         decision_client.inference.assert_called_once()
         router.publishers_dict["nav"].publish.assert_called_once_with(
-            "Head over to the living room", turn_id=0
+            "Head over to the living room", turn_id=0, speaker=""
         )
 
     def test_a_route_can_be_a_streaming_string_topic(self, rclpy_init, mock_db_client):
@@ -160,7 +160,7 @@ class TestStreamedInput:
         )
         assert chat in router.out_topics
 
-    def test_the_routed_text_carries_the_turn_of_the_text(
+    def test_the_routed_text_carries_the_turn_and_the_speaker_of_the_text(
         self, rclpy_init, routes, decision_client
     ):
         router = decision_router(decision_client, routes, name="turn_router")
@@ -168,11 +168,13 @@ class TestStreamedInput:
         callback = topic.msg_type.callback(topic)
         router.trig_callbacks = {"in": callback}
 
-        callback.callback(StreamingString.convert("Go to the kitchen", turn_id=7))
+        callback.callback(
+            StreamingString.convert("Go to the kitchen", turn_id=7, speaker="ana")
+        )
         router._execution_step(topic=topic, msg=callback.msg)
 
         router.publishers_dict["nav"].publish.assert_called_once_with(
-            "Go to the kitchen", turn_id=7
+            "Go to the kitchen", turn_id=7, speaker="ana"
         )
 
 
@@ -257,7 +259,7 @@ class TestDecisionMode:
         router._decision_mode_execution_step()
 
         router.publishers_dict["nav"].publish.assert_called_once_with(
-            "Head over to the living room", turn_id=0
+            "Head over to the living room", turn_id=0, speaker=""
         )
         router.publishers_dict["chat"].publish.assert_not_called()
 

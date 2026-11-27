@@ -1,5 +1,6 @@
-from typing import Any, Dict, Optional
 import os
+from typing import Any, Dict, Optional
+
 import cv2
 import numpy as np
 from ros_sugar.io import (
@@ -7,20 +8,18 @@ from ros_sugar.io import (
     TextCallback,
     get_logger,
 )
-
 from ros_sugar.io.utils import (
+    convert_img_to_jpeg_str,
     image_pre_processing,
+    parse_format,
     process_encoding,
     read_compressed_image,
-    parse_format,
-    convert_img_to_jpeg_str,
 )
 
 from .utils import (
     draw_detection_bounding_boxes,
     draw_points_2d,
 )
-
 from .utils.actions import JointsData
 
 __all__ = ["GenericCallback", "TextCallback"]
@@ -60,7 +59,10 @@ class StreamingStringCallback(TextCallback):
         if whole:
             # get text thus far with template applied to it
             if self._template:
-                return self._template.render({self.input_topic.name: self._stream_text})
+                return self._template.render({
+                    "speaker": self.msg.speaker,
+                    self.input_topic.name: self._stream_text,
+                })
             return self._stream_text
         # return ROS message data
         else:

@@ -905,7 +905,9 @@ class LLM(ModelComponent):
 
     @validate_func_args
     def set_topic_prompt(self, input_topic: Topic, template: Union[str, Path]) -> None:
-        """Set prompt template on any input topic of type string.
+        """Set prompt template on any input topic of type string. The template of a
+        `StreamingString` topic can also use `speaker`, the name of who spoke the text,
+        which is empty when not known.
 
         :param input_topic: Name of the input topic on which the prompt template is to be applied
         :type input_topic: Topic
@@ -921,6 +923,13 @@ class LLM(ModelComponent):
                             config=config,
                             component_name='llama_component')
         llm_component.set_topic_prompt(text0, template="Please answer the following: {{ text0 }}")
+        ```
+
+        Example usage with the name of the speaker:
+        ```python
+        llm_component.set_topic_prompt(
+            text0, template="{% if speaker %}{{ speaker }} says: {% endif %}{{ text0 }}"
+        )
         ```
         """
         if callback := self.callbacks.get(input_topic.name):

@@ -229,6 +229,7 @@ class SemanticRouter(LLM):
 
         # Initialize internal state
         self._current_payload: Optional[str] = None
+        self._speaker = ""  # who spoke the text being routed, if known
         self._route_funcs: Dict[str, Callable] = {}
 
     def _get_route_name(
@@ -407,7 +408,9 @@ class SemanticRouter(LLM):
 
         for target in targets:
             # We strictly expect Topics here (either external or internal event topics)
-            self.publishers_dict[target.name].publish(payload, turn_id=self._turn)
+            self.publishers_dict[target.name].publish(
+                payload, turn_id=self._turn, speaker=self._speaker
+            )
 
     def _initialize_vector_routes(self):
         """(VECTOR MODE) Create routes by saving route samples in the database."""
@@ -601,6 +604,7 @@ class SemanticRouter(LLM):
         if not getattr(msg, "done", True):
             return
         self._turn = getattr(msg, "turn_id", 0)
+        self._speaker = getattr(msg, "speaker", "")
 
         self.get_logger().debug(f"Received trigger on {trigger.name}")
         self._current_payload = self.trig_callbacks[trigger.name].get_output(whole=True)
