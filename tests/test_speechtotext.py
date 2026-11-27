@@ -488,6 +488,43 @@ class TestSTTEndOfSpeech:
         voice.SpeakerRecognizer.assert_not_called()
         assert stt.speaker_recognizer is None
 
+    @pytest.fixture
+    def gating(self, recognizing):
+        """The recognizing listener set to ignore the speakers it does not know"""
+        recognizing.config.ignore_unknown_speakers = True
+        return recognizing
+
+    def test_what_an_unknown_voice_says_is_not_sent(self, gating):
+        gating.speaker_recognizer.return_value = ""
+        self._pause(gating, b"aaaa")
+        self._transcribe(gating)
+        self._end_of_speech(gating, b"quiet!")
+        self._transcribe(gating)
+
+        gating.publishers_dict["out"].publish.assert_not_called()
+
+    def test_what_a_known_voice_says_is_sent(self, gating):
+        self._end_of_speech(gating, b"aaaa")
+        self._transcribe(gating)
+
+        publish = gating.publishers_dict["out"].publish
+        assert publish.call_args.kwargs["speaker"] == "ana"
+
+    def test_without_speaker_recognition_nobody_is_ignored(self, interim):
+        interim.config.ignore_unknown_speakers = True
+        self._end_of_speech(interim, b"aaaa")
+        self._transcribe(interim)
+
+        interim.publishers_dict["out"].publish.assert_called_once()
+
+    def test_unless_they_are_ignored_an_unknown_voice_is_answered(self, recognizing):
+        recognizing.speaker_recognizer.return_value = ""
+        self._end_of_speech(recognizing, b"aaaa")
+        self._transcribe(recognizing)
+
+        publish = recognizing.publishers_dict["out"].publish
+        assert publish.call_args.kwargs["speaker"] == ""
+
     def test_the_speaker_of_the_last_turn_is_enrolled_under_a_name(self, recognizing):
         recognizing.speaker_recognizer.enroll.return_value = 2
 
@@ -812,6 +849,35 @@ class TestSTTSpeechOverAReply:
             (VoiceSignal.TURN_CANCELLED, 8),
         ]
         stt.publishers_dict["out"].publish.assert_not_called()
+
+    def test_an_unknown_voice_is_dismissed_when_unknown_speakers_are_ignored(
+        self, stt, mock_model_client
+    ):
+        stt.config.ignore_unknown_speakers = True
+        stt.speaker_recognizer = MagicMock(return_value="")
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Stop.")
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_CANCELLED, 8),
+        ]
+        stt.publishers_dict["out"].publish.assert_not_called()
+
+    def test_a_known_voice_interrupts_when_unknown_speakers_are_ignored(
+        self, stt, mock_model_client
+    ):
+        stt.config.ignore_unknown_speakers = True
+        stt.speaker_recognizer = MagicMock(return_value="ana")
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Stop.")
+
+        assert self._signals_sent(stt)[-1] == (VoiceSignal.INTERRUPTED, 8)
+        stt.publishers_dict["out"].publish.assert_called_once_with(
+            "Stop.", turn_id=8, stamp=stt.get_ros_time.return_value, speaker="ana"
+        )
 
     def test_other_words_interrupt_and_are_published(self, stt, mock_model_client):
         self._hear(stt, VADStatus.START)

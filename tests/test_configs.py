@@ -199,6 +199,7 @@ class TestSTTConfig:
         assert c.enable_speaker_recognition is False
         assert c.speakers == {}
         assert c.speakers_file is None
+        assert c.ignore_unknown_speakers is False
         assert c.device_speaker == "cpu"
         # a model file, pinned to the bytes it was checked against
         model, _, pin = c.speaker_model_path.partition("#")

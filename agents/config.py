@@ -1233,6 +1233,18 @@ class SpeechToTextConfig(ModelComponentConfig):
                           Defaults to None.
     :type speakers_file: Optional[str]
 
+    :param ignore_unknown_speakers: Leave what is said in a voice that is not known
+                                    unanswered, so that only the people in `speakers`
+                                    and those enrolled while running are listened to.
+                                    Said over a reply, the reply goes on. The voice
+                                    of a short turn is often not recognized, so short
+                                    commands may be left unanswered too. A lower
+                                    `speaker_threshold` lets in more of them, and
+                                    more strangers.
+                                    Only used if `enable_speaker_recognition` is True.
+                                    Defaults to False.
+    :type ignore_unknown_speakers: bool
+
     :param speaker_threshold: How alike a voice must be to that of a person in
                               `speakers` to get their name. Lower values name more
                               short turns and more strangers.
@@ -1357,6 +1369,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     enable_speaker_recognition: bool = field(default=False)
     speakers: Dict[str, Union[str, List[str]]] = field(default=Factory(dict))
     speakers_file: Optional[str] = field(default=None)
+    ignore_unknown_speakers: bool = field(default=False)
     speaker_threshold: float = field(
         default=0.45, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
     )

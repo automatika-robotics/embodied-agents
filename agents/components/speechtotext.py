@@ -496,15 +496,21 @@ class SpeechToText(ModelComponent):
                 if inference_input := self._create_input(speech=speech):
                     transcript = self._call_inference(inference_input)
                 speaker = recognized.result() if recognized else ""
+            # get any unknown speakers if they are set to be ignored
+            unknown = (
+                self.config.ignore_unknown_speakers
+                and self.speaker_recognizer is not None
+                and not speaker
+            )
             if ended and turn == self._undecided:
                 # A non-interrupting phrase leaves the reply alone and is not answered
                 said = (transcript or {}).get("output")
                 phrases = self.config.non_interrupting_phrases
-                dismissed = any(matches_phrase(said, p) for p in phrases)
+                dismissed = unknown or any(matches_phrase(said, p) for p in phrases)
                 self._judge(turn, dismissed)
                 if dismissed:
                     continue
-            if ended and transcript:
+            if ended and transcript and not unknown:
                 self._publish(transcript, turn_id=turn, stamp=ended, speaker=speaker)
             # At a pause send the text so far, unless the user has gone on or
             # the turn is yet to be judged
@@ -514,6 +520,7 @@ class SpeechToText(ModelComponent):
                 and transcript["output"]
                 and speech is self.paused_speech
                 and turn != self._undecided
+                and not unknown
             ):
                 for publisher in self.publishers_dict.values():
                     if publisher.output_topic.msg_type is StreamingString:
