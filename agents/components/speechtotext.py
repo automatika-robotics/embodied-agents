@@ -1,32 +1,34 @@
-from typing import Any, Union, Optional, List, Dict, Tuple
 import queue
 import threading
 import time
-import numpy as np
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from math import ceil
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+import numpy as np
 
 from ..clients.model_base import ModelClient
 from ..config import SpeechToTextConfig
 from ..ros import (
     Audio,
-    String,
     StreamingString,
+    String,
     Topic,
     VoiceSignal,
 )
 from ..utils import (
-    validate_func_args,
     VADStatus,
     load_model,
     load_model_archive,
     load_model_repo,
     matches_phrase,
+    validate_func_args,
 )
 from ..utils.local_models import default_local_model
 from ..utils.voice_signals import VoiceSignals
-from .model_component import ModelComponent
 from .component_base import ComponentRunType
+from .model_component import ModelComponent
 
 
 class SpeechToText(ModelComponent):
@@ -38,8 +40,8 @@ class SpeechToText(ModelComponent):
     :type inputs: list[Topic]
     :param outputs: The output topics for the STT.
         This should be a list of Topic objects, String and StreamingString types are
-        handled automatically. A StreamingString carries the id of the user's turn and
-        the time its speech ended.
+        handled automatically. A StreamingString carries the id of the user's turn,
+        the time its speech ended and, with speaker recognition, the speaker's name.
     :type outputs: list[Topic]
     :param model_client: The model client for the STT.
         This should be an instance of ModelClient. Optional if ``enable_local_model`` is set to True in the config.
@@ -214,6 +216,21 @@ class SpeechToText(ModelComponent):
 
                 self.turn_detector = TurnDetector(
                     load_model("smart_turn", self.config.turn_model_path)
+                )
+            # start speaker recognition if enabled
+            self.speaker_recognizer = None
+            if self.config.enable_speaker_recognition:
+                from ..utils.voice import SpeakerRecognizer
+
+                self.speaker_recognizer = SpeakerRecognizer(
+                    model_path=load_model(
+                        "speaker_embedding", self.config.speaker_model_path
+                    ),
+                    speakers=self.config.speakers,
+                    threshold=self.config.speaker_threshold,
+                    sample_rate=self.config._sample_rate,
+                    ncpu=self.config.ncpu_speaker,
+                    device=self.config.device_speaker,
                 )
             self.transcription_thread = threading.Thread(
                 target=self._transcribe_utterances, daemon=True
@@ -460,14 +477,21 @@ class SpeechToText(ModelComponent):
         """Transcribes the user's speech at a pause and at the end of a turn, one at
         a time and in order, and publishes the transcript when the turn has ended or
         at a pause."""
-        heard, transcript = None, None
+        heard, transcript, speaker = None, None, ""
+        recognition = ThreadPoolExecutor(max_workers=1)
         while (utterance := self.utterances.get()) is not None:
             speech, turn, ended = utterance
             # Speech that was transcribed at its pause is not transcribed again
             if speech is not heard:
                 heard, transcript = speech, None
+                # The speaker is recognized while their speech is transcribed
+                recognized = self.speaker_recognizer and recognition.submit(
+                    self.speaker_recognizer,
+                    np.frombuffer(b"".join(speech), dtype=np.int16).astype(np.float32),
+                )
                 if inference_input := self._create_input(speech=speech):
                     transcript = self._call_inference(inference_input)
+                speaker = recognized.result() if recognized else ""
             if ended and turn == self._undecided:
                 # A non-interrupting phrase leaves the reply alone and is not answered
                 said = (transcript or {}).get("output")
@@ -477,7 +501,7 @@ class SpeechToText(ModelComponent):
                 if dismissed:
                     continue
             if ended and transcript:
-                self._publish(transcript, turn_id=turn, stamp=ended)
+                self._publish(transcript, turn_id=turn, stamp=ended, speaker=speaker)
             # At a pause send the text so far, unless the user has gone on or
             # the turn is yet to be judged
             elif (
@@ -490,8 +514,12 @@ class SpeechToText(ModelComponent):
                 for publisher in self.publishers_dict.values():
                     if publisher.output_topic.msg_type is StreamingString:
                         publisher.publish(
-                            transcript["output"], done=False, turn_id=turn
+                            transcript["output"],
+                            done=False,
+                            turn_id=turn,
+                            speaker=speaker,
                         )
+        recognition.shutdown()
 
     def _handle_websocket_streaming(self):
         """Not used -- audio is not streamed to the model."""

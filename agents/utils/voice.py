@@ -1,4 +1,4 @@
-from typing import Optional, List, Union
+from typing import Dict, Optional, List, Union
 from typing import Callable
 from collections import deque
 import logging
@@ -369,3 +369,64 @@ class WakeWordSpotter:
         """Start a fresh detection stream (e.g. at the end of a speech
         segment) so stale audio does not linger in the decoder state."""
         self._stream = self._spotter.create_stream()
+
+
+class SpeakerRecognizer:
+    """
+    Tells who is speaking from their voice, among the people enrolled, with a
+    sherpa-onnx speaker embedding model (default, NVIDIA's TitaNet small).
+
+    A person is enrolled from recordings of their voice. Speech gets the name
+    of the enrolled person its voice is most like, if it is alike enough.
+    """
+
+    def __init__(
+        self,
+        model_path: str,
+        speakers: Dict[str, Union[str, List[str]]],
+        threshold: float = 0.45,
+        sample_rate: int = 16000,
+        ncpu: int = 1,
+        device: str = "cpu",
+    ):
+        try:
+            import sherpa_onnx
+        except ImportError as e:
+            raise ImportError(
+                "Speaker recognition requires sherpa-onnx. "
+                "Install it with: pip install sherpa-onnx"
+            ) from e
+        from .local_tts import _load_voice_wav
+
+        self._sample_rate = sample_rate
+        self._threshold = threshold
+        self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+            sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                model=model_path, num_threads=ncpu, provider=device
+            )
+        )
+        self._enrolled = sherpa_onnx.SpeakerEmbeddingManager(self._extractor.dim)
+
+        for name, recordings in speakers.items():
+            if isinstance(recordings, str):
+                recordings = [recordings]
+            self._enrolled.add(
+                name, [self._embed(*_load_voice_wav(path)) for path in recordings]
+            )
+
+    def _embed(self, samples: np.ndarray, sample_rate: int) -> List[float]:
+        """The embedding of the voice in the samples (float32 in [-1, 1])"""
+        stream = self._extractor.create_stream()
+        stream.accept_waveform(sample_rate, samples)
+        stream.input_finished()
+        return self._extractor.compute(stream)
+
+    def __call__(self, speech: np.ndarray) -> str:
+        """
+        :param speech: The user's speech as int16-scale float32 samples (same
+            convention as VADIterator)
+        :returns: The name of the speaker, empty when the voice is not alike
+            enough to that of an enrolled person
+        """
+        voice = self._embed(speech / 32768, self._sample_rate)
+        return self._enrolled.search(voice, self._threshold)

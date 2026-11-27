@@ -1516,26 +1516,21 @@ class TestStreamingStringMessage:
         assert msg.turn_id == 7
         assert (msg.data, msg.stream, msg.done) == ("Hello,", True, False)
 
-    def test_what_a_user_said_carries_what_is_known_about_the_speech(self):
+    def test_what_a_user_said_carries_who_spoke_and_when_the_speech_ended(self):
         from builtin_interfaces.msg import Time
 
         ended = Time(sec=12, nanosec=5)
         msg = StreamingString.convert(
-            "come here",
-            turn_id=3,
-            speaker="ada",
-            language="en",
-            emotion="happy",
-            stamp=ended,
+            "come here", turn_id=3, speaker="ada", stamp=ended
         )
         assert (msg.data, msg.turn_id, msg.done) == ("come here", 3, True)
-        assert (msg.speaker, msg.language, msg.emotion) == ("ada", "en", "happy")
+        assert msg.speaker == "ada"
         assert msg.header.stamp == ended
 
     def test_text_outside_a_conversation_leaves_the_rest_empty(self):
         msg = StreamingString.convert("Hello")
         assert msg.turn_id == 0
-        assert msg.speaker == msg.language == msg.emotion == ""
+        assert msg.speaker == ""
 
     def test_event_conditions_read_who_spoke(self):
         topic = Topic(name="heard", msg_type="StreamingString")

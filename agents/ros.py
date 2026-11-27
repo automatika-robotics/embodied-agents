@@ -295,7 +295,7 @@ class StreamingString(SupportedType):
     A text that is neither streamed nor complete is interim, and the next text
     replaces it.
     In a spoken conversation it also carries the user's turn the text belongs to and, when
-    known, who spoke, in which language and in what tone.
+    known, who spoke.
 
     **ROS2 Message Type**: `automatika_embodied_agents/msg/StreamingString`
     """
@@ -312,8 +312,6 @@ class StreamingString(SupportedType):
         stamp: Optional[Any] = None,
         turn_id: int = 0,
         speaker: str = "",
-        language: str = "",
-        emotion: str = "",
         **_,
     ) -> ROSStreamingString:
         """
@@ -321,8 +319,6 @@ class StreamingString(SupportedType):
 
         :param turn_id: The user's turn the text belongs to, 0 when there is none
         :param speaker: Who spoke, empty when unknown
-        :param language: Language code of the text, empty when unknown
-        :param emotion: Tone of the speech, empty when unknown
         :return: ROSStreamingString
         """
         msg = ROSStreamingString()
@@ -334,8 +330,6 @@ class StreamingString(SupportedType):
         msg.data = output
         msg.turn_id = turn_id
         msg.speaker = speaker
-        msg.language = language
-        msg.emotion = emotion
         return msg
 
 

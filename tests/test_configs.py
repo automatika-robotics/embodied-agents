@@ -194,6 +194,24 @@ class TestSTTConfig:
         c2 = SpeechToTextConfig(enable_vad=True)
         assert c2._vad_filter is False
 
+    def test_speaker_recognition_defaults(self):
+        c = SpeechToTextConfig()
+        assert c.enable_speaker_recognition is False
+        assert c.speakers == {}
+        assert c.device_speaker == "cpu"
+        # a model file, pinned to the bytes it was checked against
+        model, _, pin = c.speaker_model_path.partition("#")
+        assert model.endswith(".onnx") and pin.startswith("sha256=")
+        with pytest.raises(ValueError):
+            SpeechToTextConfig(speaker_threshold=1.5)
+
+    def test_speakers_round_trip(self):
+        speakers = {"ana": "ana.wav", "ben": ["ben_1.wav", "ben_2.wav"]}
+        config = SpeechToTextConfig(enable_speaker_recognition=True, speakers=speakers)
+        rebuilt = SpeechToTextConfig()
+        rebuilt.from_json(config.to_json())
+        assert rebuilt.speakers == speakers
+
 
 class TestTTSConfig:
     def test_construction(self):

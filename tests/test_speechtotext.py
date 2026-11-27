@@ -4,6 +4,7 @@ import queue
 import sys
 import threading
 import time
+import wave
 from collections import deque
 
 import numpy as np
@@ -165,6 +166,7 @@ class TestSTTEndOfSpeech:
         comp.utterances = queue.Queue()
         comp.paused_speech = None
         comp.turn_detector = None
+        comp.speaker_recognizer = None
         comp._signals = MagicMock()
         return comp
 
@@ -226,7 +228,7 @@ class TestSTTEndOfSpeech:
         self._transcribe(stt)
 
         stt.publishers_dict["out"].publish.assert_called_once_with(
-            "test", turn_id=8, stamp=stt.get_ros_time.return_value
+            "test", turn_id=8, stamp=stt.get_ros_time.return_value, speaker=""
         )
 
     def test_a_turn_keeps_its_id_when_the_next_one_has_started(
@@ -269,7 +271,7 @@ class TestSTTEndOfSpeech:
         mock_model_client.inference.assert_called_once()
         assert mock_model_client.inference.call_args[0][0]["query"] == b"aaa"
         stt.publishers_dict["out"].publish.assert_called_once_with(
-            "test", turn_id=8, stamp=stt.get_ros_time.return_value
+            "test", turn_id=8, stamp=stt.get_ros_time.return_value, speaker=""
         )
 
     def test_speech_after_a_pause_is_transcribed_with_what_came_before(
@@ -315,7 +317,7 @@ class TestSTTEndOfSpeech:
         self._transcribe(interim)
 
         interim.publishers_dict["out"].publish.assert_called_once_with(
-            "text", done=False, turn_id=8
+            "text", done=False, turn_id=8, speaker=""
         )
 
     def test_the_whole_text_follows_at_the_end_of_the_turn(
@@ -381,6 +383,108 @@ class TestSTTEndOfSpeech:
         self._transcribe(interim)
 
         interim.publishers_dict["out"].publish.assert_not_called()
+
+    @pytest.fixture
+    def recognizing(self, interim):
+        """The listener with a speaker recognizer that hears ana in every voice"""
+        interim.speaker_recognizer = MagicMock(return_value="ana")
+        return interim
+
+    def test_a_transcript_carries_the_name_of_its_speaker(self, recognizing):
+        self._end_of_speech(recognizing, np.full(512, 3, dtype=np.int16).tobytes())
+        self._transcribe(recognizing)
+
+        (speech,) = recognizing.speaker_recognizer.call_args.args
+        np.testing.assert_array_equal(speech, np.full(512, 3, dtype=np.float32))
+        recognizing.publishers_dict["out"].publish.assert_called_once_with(
+            "text",
+            turn_id=8,
+            stamp=recognizing.get_ros_time.return_value,
+            speaker="ana",
+        )
+
+    def test_the_text_at_a_pause_carries_the_name_of_its_speaker(self, recognizing):
+        self._pause(recognizing, b"aaaa")
+        self._transcribe(recognizing)
+
+        recognizing.publishers_dict["out"].publish.assert_called_once_with(
+            "text", done=False, turn_id=8, speaker="ana"
+        )
+
+    def test_a_turn_that_ends_at_a_pause_keeps_the_name_it_got_there(self, recognizing):
+        self._pause(recognizing, b"aaaa")
+        self._end_of_speech(recognizing, b"quiet!")
+        self._transcribe(recognizing)
+
+        recognizing.speaker_recognizer.assert_called_once()
+        publish = recognizing.publishers_dict["out"].publish
+        assert publish.call_args.kwargs["speaker"] == "ana"
+
+    def test_the_speaker_is_recognized_while_the_speech_is_transcribed(
+        self, recognizing, mock_model_client
+    ):
+        recognizing_now, transcribing_now = threading.Event(), threading.Event()
+
+        def recognize(_):
+            recognizing_now.set()
+            assert transcribing_now.wait(timeout=2)
+            return "ana"
+
+        def transcribe(_):
+            transcribing_now.set()
+            assert recognizing_now.wait(timeout=2)
+            return {"output": "text"}
+
+        recognizing.speaker_recognizer.side_effect = recognize
+        mock_model_client.inference.side_effect = transcribe
+        self._end_of_speech(recognizing, b"aaaa")
+        self._transcribe(recognizing)
+
+        publish = recognizing.publishers_dict["out"].publish
+        assert publish.call_args.kwargs["speaker"] == "ana"
+
+    def test_activation_loads_the_recognizer_with_the_people_to_recognize(self, stt):
+        stt.config.enable_speaker_recognition = True
+        stt.config.speakers = {"ana": "ana.wav"}
+        stt.config.device_speaker = "cuda"
+        stt.create_publisher = MagicMock()
+        stt.create_subscription = MagicMock()
+        voice = MagicMock()
+
+        with (
+            patch.object(ModelComponent, "custom_on_activate"),
+            patch.dict(sys.modules, {"agents.utils.voice": voice}),
+            patch("agents.components.speechtotext.load_model") as load_model,
+            patch("agents.components.speechtotext.threading"),
+        ):
+            stt.custom_on_activate()
+
+        load_model.assert_any_call("speaker_embedding", stt.config.speaker_model_path)
+        voice.SpeakerRecognizer.assert_called_once_with(
+            model_path=load_model.return_value,
+            speakers={"ana": "ana.wav"},
+            threshold=0.45,
+            sample_rate=16000,
+            ncpu=1,
+            device="cuda",
+        )
+        assert stt.speaker_recognizer is voice.SpeakerRecognizer.return_value
+
+    def test_activation_loads_no_recognizer_unless_enabled(self, stt):
+        stt.create_publisher = MagicMock()
+        stt.create_subscription = MagicMock()
+        voice = MagicMock()
+
+        with (
+            patch.object(ModelComponent, "custom_on_activate"),
+            patch.dict(sys.modules, {"agents.utils.voice": voice}),
+            patch("agents.components.speechtotext.load_model"),
+            patch("agents.components.speechtotext.threading"),
+        ):
+            stt.custom_on_activate()
+
+        voice.SpeakerRecognizer.assert_not_called()
+        assert stt.speaker_recognizer is None
 
 
 class TestSTTTurnDetection:
@@ -634,6 +738,7 @@ class TestSTTSpeechOverAReply:
         comp.queue = queue.Queue()
         comp.paused_speech = None
         comp.turn_detector = None
+        comp.speaker_recognizer = None
         comp.vad_iterator = MagicMock(current_sample=0, speech_end=0, triggered=True)
         comp._signals = MagicMock()
         comp._turn = 7
@@ -687,7 +792,7 @@ class TestSTTSpeechOverAReply:
             (VoiceSignal.INTERRUPTED, 8),
         ]
         stt.publishers_dict["out"].publish.assert_called_once_with(
-            "Stop.", turn_id=8, stamp=stt.get_ros_time.return_value
+            "Stop.", turn_id=8, stamp=stt.get_ros_time.return_value, speaker=""
         )
 
     def test_the_phrase_said_when_no_reply_was_spoken_is_published(
@@ -706,7 +811,7 @@ class TestSTTSpeechOverAReply:
         self._transcribe(stt, mock_model_client, "Yes.")
 
         stt.publishers_dict["out"].publish.assert_called_once_with(
-            "Yes.", turn_id=9, stamp=stt.get_ros_time.return_value
+            "Yes.", turn_id=9, stamp=stt.get_ros_time.return_value, speaker=""
         )
 
     def test_the_phrase_said_after_the_reply_is_published(self, stt, mock_model_client):
@@ -1159,6 +1264,95 @@ class TestWakeWordSpotter:
         (bundle / "tokens.txt").touch()
         with pytest.raises(FileNotFoundError, match="BPE"):
             WakeWordSpotter._build_keywords_file(bundle, ["hey jarvis"])
+
+
+class TestSpeakerRecognizer:
+    """Who is speaking, with the model and the enrolment of sherpa-onnx faked."""
+
+    @pytest.fixture(autouse=True)
+    def _needs_onnxruntime(self):
+        # importing agents.utils.voice pulls in onnxruntime (VAD) at module level
+        pytest.importorskip("onnxruntime")
+
+    @staticmethod
+    def _wav(path, value, rate=16000):
+        """A recording in which every sample has this value"""
+        with wave.open(str(path), "wb") as recording:
+            recording.setnchannels(1)
+            recording.setsampwidth(2)
+            recording.setframerate(rate)
+            recording.writeframes(np.full(rate, value, dtype=np.int16).tobytes())
+        return str(path)
+
+    @staticmethod
+    def _recognizer(speakers, **kwargs):
+        """A SpeakerRecognizer on a model that takes the first sample of a voice
+        as its embedding, with the fake sherpa-onnx and the streams it was given"""
+        from agents.utils.voice import SpeakerRecognizer
+
+        sherpa, streams = MagicMock(), []
+        extractor = sherpa.SpeakerEmbeddingExtractor.return_value
+        extractor.create_stream.side_effect = lambda: (
+            streams.append(MagicMock()) or streams[-1]
+        )
+        extractor.compute.side_effect = lambda stream: [
+            float(stream.accept_waveform.call_args.args[1][0])
+        ]
+        with patch.dict(sys.modules, {"sherpa_onnx": sherpa}):
+            return SpeakerRecognizer("model.onnx", speakers, **kwargs), sherpa, streams
+
+    def test_people_are_enrolled_from_their_recordings(self, tmp_path):
+        speakers = {
+            "ana": [
+                self._wav(tmp_path / "ana_1.wav", 8192),
+                self._wav(tmp_path / "ana_2.wav", 16384, rate=48000),
+            ],
+            "ben": self._wav(tmp_path / "ben.wav", -16384),
+        }
+        _, sherpa, streams = self._recognizer(speakers)
+
+        enrolled = sherpa.SpeakerEmbeddingManager.return_value.add.call_args_list
+        assert [c.args for c in enrolled] == [
+            ("ana", [[0.25], [0.5]]),
+            ("ben", [[-0.5]]),
+        ]
+        # each recording is given whole, at its own sample rate
+        given = [stream.accept_waveform.call_args.args for stream in streams]
+        assert [(rate, len(samples)) for rate, samples in given] == [
+            (16000, 16000),
+            (48000, 48000),
+            (16000, 16000),
+        ]
+        assert all(stream.input_finished.called for stream in streams)
+
+    def test_speech_gets_the_name_of_the_person_its_voice_is_most_like(self):
+        recognizer, sherpa, streams = self._recognizer({}, threshold=0.3)
+        enrolled = sherpa.SpeakerEmbeddingManager.return_value
+        enrolled.search.return_value = "ana"
+
+        assert recognizer(np.full(512, 16384, dtype=np.float32)) == "ana"
+
+        # the voice is given at full scale and compared with the threshold
+        rate, samples = streams[-1].accept_waveform.call_args.args
+        assert rate == 16000 and samples.dtype == np.float32
+        enrolled.search.assert_called_once_with([0.5], 0.3)
+
+    def test_the_model_is_loaded_for_the_device(self):
+        _, sherpa, _ = self._recognizer({}, ncpu=2, device="cuda")
+
+        sherpa.SpeakerEmbeddingExtractorConfig.assert_called_once_with(
+            model="model.onnx", num_threads=2, provider="cuda"
+        )
+        sherpa.SpeakerEmbeddingManager.assert_called_once_with(
+            sherpa.SpeakerEmbeddingExtractor.return_value.dim
+        )
+
+    def test_without_sherpa_onnx_the_error_says_what_to_install(self):
+        from agents.utils.voice import SpeakerRecognizer
+
+        with patch.dict(sys.modules, {"sherpa_onnx": None}):
+            with pytest.raises(ImportError, match="pip install sherpa-onnx"):
+                SpeakerRecognizer("model.onnx", {})
 
 
 class TestLoadModelArchive:

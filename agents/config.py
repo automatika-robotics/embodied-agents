@@ -1204,6 +1204,41 @@ class SpeechToTextConfig(ModelComponentConfig):
     :type ncpu_wakeword: int
 
     --
+    Speaker Recognition
+    --
+    :param enable_speaker_recognition: Tell who is speaking from their voice, among
+                                       the people in `speakers`. Their name is sent
+                                       with the text on `StreamingString` outputs,
+                                       empty when the voice is not known or the
+                                       speech too short to tell.
+                                       Requires the ``sherpa-onnx`` pip package.
+                                       Only used if `enable_vad` is True.
+                                       Defaults to False.
+    :type enable_speaker_recognition: bool
+
+    :param speakers: The people to recognize, as their name and a recording of their
+                     voice (16-bit wav file) or a list of them, e.g.
+                     ``{"ana": "ana.wav"}``. About 15 seconds of speech per person
+                     are enough.
+                     Only used if `enable_speaker_recognition` is True.
+    :type speakers: Dict[str, Union[str, List[str]]]
+
+    :param speaker_threshold: How alike a voice must be to that of a person in
+                              `speakers` to get their name. Lower values name more
+                              short turns and more strangers.
+                              Range: 0.0–1.0. Defaults to 0.45.
+    :type speaker_threshold: float
+
+    :param device_speaker: Device for Speaker Recognition ('cpu' or 'cuda').
+                           Only used if `enable_speaker_recognition` is True.
+                           Defaults to 'cpu'.
+    :type device_speaker: str
+
+    :param ncpu_speaker: Number of CPU cores for Speaker Recognition (if `device_speaker` is 'cpu').
+                         Defaults to 1.
+    :type ncpu_speaker: int
+
+    --
     Model Paths
     --
     :param vad_model_path: Path or URL to VAD ONNX model. A URL may end with
@@ -1224,6 +1259,12 @@ class SpeechToTextConfig(ModelComponentConfig):
                                 An archive URL may end with ``#sha256=<hex>`` to
                                 verify the download, as the default does.
     :type wakeword_model_path: str
+
+    :param speaker_model_path: Path or URL to a sherpa-onnx speaker embedding ONNX
+                               model, checked like `vad_model_path`. Defaults to
+                               NVIDIA's TitaNet small (English). For other models
+                               see https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models.
+    :type speaker_model_path: str
 
     --
     Example
@@ -1303,6 +1344,15 @@ class SpeechToTextConfig(ModelComponentConfig):
     )
     ncpu_vad: int = field(default=1)
     ncpu_wakeword: int = field(default=1)
+    enable_speaker_recognition: bool = field(default=False)
+    speakers: Dict[str, Union[str, List[str]]] = field(default=Factory(dict))
+    speaker_threshold: float = field(
+        default=0.45, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
+    )
+    device_speaker: Literal["cpu", "cuda"] = field(
+        default="cpu", validator=base_validators.in_(["cpu", "cuda"])
+    )
+    ncpu_speaker: int = field(default=1)
     vad_model_path: str = field(
         default="https://raw.githubusercontent.com/snakers4/silero-vad/bfdc0193023f121ea5b3cc7b176dbed570a68a59/src/silero_vad/data/silero_vad.onnx#sha256=1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
     )
@@ -1311,6 +1361,9 @@ class SpeechToTextConfig(ModelComponentConfig):
     )
     wakeword_model_path: str = field(
         default="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2#sha256=f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
+    )
+    speaker_model_path: str = field(
+        default="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx#sha256=ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e"
     )
     _sample_rate: int = field(default=16000, alias="_sample_rate")
     _block_size: int = field(default=512, alias="_block_size")
