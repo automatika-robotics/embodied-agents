@@ -1,5 +1,6 @@
 """Tests for SpeechToText component — requires rclpy."""
 
+import json
 import queue
 import sys
 import threading
@@ -166,7 +167,6 @@ class TestSTTEndOfSpeech:
         comp.utterances = queue.Queue()
         comp.paused_speech = None
         comp.turn_detector = None
-        comp.speaker_recognizer = None
         comp._signals = MagicMock()
         return comp
 
@@ -394,8 +394,9 @@ class TestSTTEndOfSpeech:
         self._end_of_speech(recognizing, np.full(512, 3, dtype=np.int16).tobytes())
         self._transcribe(recognizing)
 
-        (speech,) = recognizing.speaker_recognizer.call_args.args
+        speech, turn = recognizing.speaker_recognizer.call_args.args
         np.testing.assert_array_equal(speech, np.full(512, 3, dtype=np.float32))
+        assert turn == 8
         recognizing.publishers_dict["out"].publish.assert_called_once_with(
             "text",
             turn_id=8,
@@ -425,7 +426,7 @@ class TestSTTEndOfSpeech:
     ):
         recognizing_now, transcribing_now = threading.Event(), threading.Event()
 
-        def recognize(_):
+        def recognize(*_):
             recognizing_now.set()
             assert transcribing_now.wait(timeout=2)
             return "ana"
@@ -463,6 +464,7 @@ class TestSTTEndOfSpeech:
         voice.SpeakerRecognizer.assert_called_once_with(
             model_path=load_model.return_value,
             speakers={"ana": "ana.wav"},
+            speakers_file=None,
             threshold=0.45,
             sample_rate=16000,
             ncpu=1,
@@ -485,6 +487,36 @@ class TestSTTEndOfSpeech:
 
         voice.SpeakerRecognizer.assert_not_called()
         assert stt.speaker_recognizer is None
+
+    def test_the_speaker_of_the_last_turn_is_enrolled_under_a_name(self, recognizing):
+        recognizing.speaker_recognizer.enroll.return_value = 2
+
+        done, message = recognizing.enroll_speaker.__wrapped__(recognizing, "ana")
+
+        recognizing.speaker_recognizer.enroll.assert_called_once_with("ana")
+        assert done and message == "Enrolled ana from 2 turn(s) of their speech"
+
+    def test_nobody_is_enrolled_when_nobody_has_spoken(self, recognizing):
+        recognizing.speaker_recognizer.enroll.return_value = 0
+
+        done, message = recognizing.enroll_speaker.__wrapped__(recognizing, "ana")
+
+        assert not done and "Nobody has spoken" in message
+
+    def test_a_person_is_forgotten_by_name(self, recognizing):
+        recognizing.speaker_recognizer.forget.side_effect = lambda name: name == "ana"
+
+        assert recognizing.forget_speaker.__wrapped__(recognizing, "ana") == (
+            True,
+            "Forgot ana",
+        )
+        done, message = recognizing.forget_speaker.__wrapped__(recognizing, "ben")
+        assert not done and message == "Nobody is enrolled as ben"
+
+    def test_without_speaker_recognition_nobody_is_enrolled_or_forgotten(self, stt):
+        for action in (stt.enroll_speaker, stt.forget_speaker):
+            done, message = action.__wrapped__(stt, "ana")
+            assert not done and "not enabled" in message
 
 
 class TestSTTTurnDetection:
@@ -738,7 +770,6 @@ class TestSTTSpeechOverAReply:
         comp.queue = queue.Queue()
         comp.paused_speech = None
         comp.turn_detector = None
-        comp.speaker_recognizer = None
         comp.vad_iterator = MagicMock(current_sample=0, speech_end=0, triggered=True)
         comp._signals = MagicMock()
         comp._turn = 7
@@ -1286,8 +1317,9 @@ class TestSpeakerRecognizer:
 
     @staticmethod
     def _recognizer(speakers, **kwargs):
-        """A SpeakerRecognizer on a model that takes the first sample of a voice
-        as its embedding, with the fake sherpa-onnx and the streams it was given"""
+        """A SpeakerRecognizer on a model that takes the first two samples of a
+        voice as its embedding, with the fake sherpa-onnx and the streams it was
+        given"""
         from agents.utils.voice import SpeakerRecognizer
 
         sherpa, streams = MagicMock(), []
@@ -1296,10 +1328,24 @@ class TestSpeakerRecognizer:
             streams.append(MagicMock()) or streams[-1]
         )
         extractor.compute.side_effect = lambda stream: [
-            float(stream.accept_waveform.call_args.args[1][0])
+            float(sample) for sample in stream.accept_waveform.call_args.args[1][:2]
         ]
         with patch.dict(sys.modules, {"sherpa_onnx": sherpa}):
             return SpeakerRecognizer("model.onnx", speakers, **kwargs), sherpa, streams
+
+    @staticmethod
+    def _speech(*first_samples):
+        """Speech whose voice the fake model takes as these two numbers"""
+        return 32768 * np.array(first_samples, dtype=np.float32)
+
+    @staticmethod
+    def _enrolled(sherpa):
+        """The people enrolled last, with their voices, and those removed"""
+        manager = sherpa.SpeakerEmbeddingManager.return_value
+        added = [c.args for c in manager.add.call_args_list]
+        removed = [c.args[0] for c in manager.remove.call_args_list]
+        manager.reset_mock()
+        return added, removed
 
     def test_people_are_enrolled_from_their_recordings(self, tmp_path):
         speakers = {
@@ -1311,10 +1357,10 @@ class TestSpeakerRecognizer:
         }
         _, sherpa, streams = self._recognizer(speakers)
 
-        enrolled = sherpa.SpeakerEmbeddingManager.return_value.add.call_args_list
-        assert [c.args for c in enrolled] == [
-            ("ana", [[0.25], [0.5]]),
-            ("ben", [[-0.5]]),
+        added, _ = self._enrolled(sherpa)
+        assert added == [
+            ("ana", [[0.25, 0.25], [0.5, 0.5]]),
+            ("ben", [[-0.5, -0.5]]),
         ]
         # each recording is given whole, at its own sample rate
         given = [stream.accept_waveform.call_args.args for stream in streams]
@@ -1330,12 +1376,12 @@ class TestSpeakerRecognizer:
         enrolled = sherpa.SpeakerEmbeddingManager.return_value
         enrolled.search.return_value = "ana"
 
-        assert recognizer(np.full(512, 16384, dtype=np.float32)) == "ana"
+        assert recognizer(np.full(512, 16384, dtype=np.float32), 1) == "ana"
 
         # the voice is given at full scale and compared with the threshold
         rate, samples = streams[-1].accept_waveform.call_args.args
         assert rate == 16000 and samples.dtype == np.float32
-        enrolled.search.assert_called_once_with([0.5], 0.3)
+        enrolled.search.assert_called_once_with([0.5, 0.5], 0.3)
 
     def test_the_model_is_loaded_for_the_device(self):
         _, sherpa, _ = self._recognizer({}, ncpu=2, device="cuda")
@@ -1353,6 +1399,81 @@ class TestSpeakerRecognizer:
         with patch.dict(sys.modules, {"sherpa_onnx": None}):
             with pytest.raises(ImportError, match="pip install sherpa-onnx"):
                 SpeakerRecognizer("model.onnx", {})
+
+    def test_the_last_speaker_is_enrolled_from_their_turns_in_the_same_voice(self):
+        recognizer, sherpa, _ = self._recognizer({})
+        recognizer(self._speech(0.5, 0.125), 1)
+        recognizer(self._speech(0.0, 0.5), 2)  # somebody else
+        recognizer(self._speech(0.25, 0.0), 3)
+
+        assert recognizer.enroll("ana") == 2
+        assert self._enrolled(sherpa) == (
+            [("ana", [[0.5, 0.125], [0.25, 0.0]])],
+            ["ana"],
+        )
+        # nobody is enrolled from the turn left until somebody has spoken again
+        assert recognizer.enroll("ana") == 0
+        recognizer(self._speech(0.0, 0.25), 4)
+        assert recognizer.enroll("ben") == 2
+        assert self._enrolled(sherpa) == (
+            [("ben", [[0.0, 0.5], [0.0, 0.25]])],
+            ["ben"],
+        )
+
+    def test_more_speech_of_a_turn_replaces_what_was_kept_of_it(self):
+        recognizer, sherpa, _ = self._recognizer({})
+        recognizer(self._speech(0.5, 0.25), 1)
+        recognizer(self._speech(0.5, 0.0), 1)
+
+        assert recognizer.enroll("ana") == 1
+        assert self._enrolled(sherpa)[0] == [("ana", [[0.5, 0.0]])]
+
+    def test_the_last_eight_turns_are_kept(self):
+        recognizer, _, _ = self._recognizer({})
+        for turn in range(1, 12):
+            recognizer(self._speech(0.5, 0.0), turn)
+
+        assert recognizer.enroll("ana") == 8
+
+    def test_a_person_already_enrolled_gets_the_voice_added(self, tmp_path):
+        speakers = {"ana": self._wav(tmp_path / "ana.wav", 8192)}
+        recognizer, sherpa, _ = self._recognizer(speakers)
+        self._enrolled(sherpa)
+        recognizer(self._speech(0.5, 0.0), 1)
+
+        assert recognizer.enroll("ana") == 1
+        assert self._enrolled(sherpa) == (
+            [("ana", [[0.25, 0.25], [0.5, 0.0]])],
+            ["ana"],
+        )
+
+    def test_a_person_forgotten_is_removed(self, tmp_path):
+        speakers = {"ana": self._wav(tmp_path / "ana.wav", 8192)}
+        recognizer, sherpa, _ = self._recognizer(speakers)
+        self._enrolled(sherpa)
+
+        assert recognizer.forget("ana")
+        assert self._enrolled(sherpa) == ([], ["ana"])
+        assert not recognizer.forget("ana")
+
+    def test_people_enrolled_while_running_are_kept_in_the_file(self, tmp_path):
+        speakers = {"ana": self._wav(tmp_path / "ana.wav", 8192)}
+        file = tmp_path / "speakers.json"
+        recognizer, sherpa, _ = self._recognizer(speakers, speakers_file=str(file))
+        assert not file.exists()
+        recognizer(self._speech(0.0, 0.5), 1)
+        recognizer.enroll("ben")
+
+        # only they are, the people given come from their recordings
+        assert json.loads(file.read_text()) == {"ben": [[0.0, 0.5]]}
+        _, sherpa, _ = self._recognizer(speakers, speakers_file=str(file))
+        assert self._enrolled(sherpa)[0] == [
+            ("ana", [[0.25, 0.25]]),
+            ("ben", [[0.0, 0.5]]),
+        ]
+
+        recognizer.forget("ben")
+        assert json.loads(file.read_text()) == {}
 
 
 class TestLoadModelArchive:

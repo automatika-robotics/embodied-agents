@@ -1223,6 +1223,16 @@ class SpeechToTextConfig(ModelComponentConfig):
                      Only used if `enable_speaker_recognition` is True.
     :type speakers: Dict[str, Union[str, List[str]]]
 
+    :param speakers_file: Path of a file to keep the people enrolled while running
+                          (see the `enroll_speaker` action), so that they are still
+                          known after a restart. It holds what the model in
+                          `speaker_model_path` makes of their voices, delete it when
+                          the model is changed. When not set, they are forgotten at
+                          a restart.
+                          Only used if `enable_speaker_recognition` is True.
+                          Defaults to None.
+    :type speakers_file: Optional[str]
+
     :param speaker_threshold: How alike a voice must be to that of a person in
                               `speakers` to get their name. Lower values name more
                               short turns and more strangers.
@@ -1346,6 +1356,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     ncpu_wakeword: int = field(default=1)
     enable_speaker_recognition: bool = field(default=False)
     speakers: Dict[str, Union[str, List[str]]] = field(default=Factory(dict))
+    speakers_file: Optional[str] = field(default=None)
     speaker_threshold: float = field(
         default=0.45, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
     )

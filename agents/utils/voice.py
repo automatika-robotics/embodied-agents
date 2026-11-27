@@ -1,7 +1,9 @@
 from typing import Dict, Optional, List, Union
 from typing import Callable
 from collections import deque
+import json
 import logging
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -376,14 +378,16 @@ class SpeakerRecognizer:
     Tells who is speaking from their voice, among the people enrolled, with a
     sherpa-onnx speaker embedding model (default, NVIDIA's TitaNet small).
 
-    A person is enrolled from recordings of their voice. Speech gets the name
-    of the enrolled person its voice is most like, if it is alike enough.
+    A person is enrolled from recordings of their voice, or from the turns they
+    just spoke. Speech gets the name of the enrolled person its voice is most
+    like, if it is alike enough.
     """
 
     def __init__(
         self,
         model_path: str,
         speakers: Dict[str, Union[str, List[str]]],
+        speakers_file: Optional[str] = None,
         threshold: float = 0.45,
         sample_rate: int = 16000,
         ncpu: int = 1,
@@ -406,13 +410,26 @@ class SpeakerRecognizer:
             )
         )
         self._enrolled = sherpa_onnx.SpeakerEmbeddingManager(self._extractor.dim)
+        # people are enrolled and forgotten while speech is recognized
+        self._lock = threading.Lock()
+        # the voices of the last turns heard, by turn
+        self._heard: Dict[int, List[float]] = {}
+        self._enrolled_turn = 0  # last turn somebody was enrolled from
 
+        # the voices of the people given at the start and those enrolled at runtime
+        self._given: Dict[str, List[List[float]]] = {}
         for name, recordings in speakers.items():
             if isinstance(recordings, str):
                 recordings = [recordings]
-            self._enrolled.add(
-                name, [self._embed(*_load_voice_wav(path)) for path in recordings]
-            )
+            self._given[name] = [
+                self._embed(*_load_voice_wav(path)) for path in recordings
+            ]
+        self._file = speakers_file
+        self._learned: Dict[str, List[List[float]]] = {}
+        if speakers_file and Path(speakers_file).exists():
+            self._learned = json.loads(Path(speakers_file).read_text())
+        for name in {**self._given, **self._learned}:
+            self._enroll(name)
 
     def _embed(self, samples: np.ndarray, sample_rate: int) -> List[float]:
         """The embedding of the voice in the samples (float32 in [-1, 1])"""
@@ -421,12 +438,67 @@ class SpeakerRecognizer:
         stream.input_finished()
         return self._extractor.compute(stream)
 
-    def __call__(self, speech: np.ndarray) -> str:
+    def _enroll(self, name: str) -> None:
+        """Enroll a person from all their voices, in place of what was enrolled
+        under their name, or only remove them when they have none left"""
+        voices = self._given.get(name, []) + self._learned.get(name, [])
+        with self._lock:
+            self._enrolled.remove(name)
+            if voices:
+                self._enrolled.add(name, voices)
+
+    def _save(self) -> None:
+        """Keep the people enrolled while running in the file, if one is given"""
+        if self._file:
+            Path(self._file).write_text(json.dumps(self._learned))
+
+    def __call__(self, speech: np.ndarray, turn: int) -> str:
         """
         :param speech: The user's speech as int16-scale float32 samples (same
             convention as VADIterator)
+        :param turn: The id of the user's turn the speech is of
         :returns: The name of the speaker, empty when the voice is not alike
             enough to that of an enrolled person
         """
         voice = self._embed(speech / 32768, self._sample_rate)
-        return self._enrolled.search(voice, self._threshold)
+        with self._lock:
+            # Keep voice for enrolling the speaker
+            self._heard[turn] = voice
+            if len(self._heard) > 8:  # only keep last 8 turns
+                del self._heard[min(self._heard)]
+            return self._enrolled.search(voice, self._threshold)
+
+    def enroll(self, name: str) -> int:
+        """Enroll the speaker of the last turn heard, from that turn and the
+        turns before it that are in the same voice. A person already enrolled
+        under the name gets these voices added to theirs.
+
+        :returns: The number of turns enrolled from, 0 when nobody has spoken
+            since the last enrollment
+        """
+        with self._lock:
+            # NOTE: Somebody must have spoken since the last enrollment
+            if max(self._heard, default=0) <= self._enrolled_turn:
+                return 0
+            self._enrolled_turn = max(self._heard)
+            voices = {
+                turn: np.asarray(voice) / np.linalg.norm(voice)
+                for turn, voice in self._heard.items()
+            }
+            last = voices[self._enrolled_turn]
+            same = [t for t, voice in voices.items() if voice @ last >= self._threshold]
+            self._learned.setdefault(name, []).extend(
+                self._heard.pop(turn) for turn in same
+            )
+        self._enroll(name)
+        self._save()
+        return len(same)
+
+    def forget(self, name: str) -> bool:
+        """
+        :returns: Whether the person was enrolled
+        """
+        voices = self._given.pop(name, []) + self._learned.pop(name, [])
+        self._enroll(name)
+        self._save()
+        return bool(voices)

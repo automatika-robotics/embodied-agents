@@ -11,11 +11,13 @@ import numpy as np
 from ..clients.model_base import ModelClient
 from ..config import SpeechToTextConfig
 from ..ros import (
+    ActionReturnType,
     Audio,
     StreamingString,
     String,
     Topic,
     VoiceSignal,
+    component_action,
 )
 from ..utils import (
     VADStatus,
@@ -119,6 +121,7 @@ class SpeechToText(ModelComponent):
         self._speaking = False  # while the speaker says it is speaking a reply
         self._undecided = 0  # turn started over a reply and not yet judged
         self._speech_start = 0  # sample at which the speech being heard started
+        self.speaker_recognizer = None  # loaded at activation, if enabled
 
         super().__init__(
             inputs,
@@ -218,7 +221,6 @@ class SpeechToText(ModelComponent):
                     load_model("smart_turn", self.config.turn_model_path)
                 )
             # start speaker recognition if enabled
-            self.speaker_recognizer = None
             if self.config.enable_speaker_recognition:
                 from ..utils.voice import SpeakerRecognizer
 
@@ -227,6 +229,7 @@ class SpeechToText(ModelComponent):
                         "speaker_embedding", self.config.speaker_model_path
                     ),
                     speakers=self.config.speakers,
+                    speakers_file=self.config.speakers_file,
                     threshold=self.config.speaker_threshold,
                     sample_rate=self.config._sample_rate,
                     ncpu=self.config.ncpu_speaker,
@@ -488,6 +491,7 @@ class SpeechToText(ModelComponent):
                 recognized = self.speaker_recognizer and recognition.submit(
                     self.speaker_recognizer,
                     np.frombuffer(b"".join(speech), dtype=np.int16).astype(np.float32),
+                    turn,
                 )
                 if inference_input := self._create_input(speech=speech):
                     transcript = self._call_inference(inference_input)
@@ -520,6 +524,75 @@ class SpeechToText(ModelComponent):
                             speaker=speaker,
                         )
         recognition.shutdown()
+
+    @component_action(
+        description={
+            "type": "function",
+            "function": {
+                "name": "enroll_speaker",
+                "description": (
+                    "Remember the voice of the person who spoke last under a name, "
+                    "so that they are recognized when they speak again. Use it when "
+                    "someone gives their name and asks to be remembered."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "The person's name"}
+                    },
+                    "required": ["name"],
+                },
+            },
+        }
+    )
+    def enroll_speaker(self, name: str) -> ActionReturnType:
+        """Enroll the person who spoke the last turn under a name, from that turn
+        and the turns before it in the same voice. Enrolling them again, after they
+        have spoken more, adds to what is known of their voice. Kept in
+        `speakers_file` if it is set.
+
+        :param name: The person's name
+        :return: Whether they were enrolled, and a message
+        :rtype: ActionReturnType
+        """
+        if not self.speaker_recognizer:
+            return False, "Speaker recognition is not enabled"
+        if not (turns := self.speaker_recognizer.enroll(name)):
+            return False, "Nobody has spoken since the last enrollment"
+        return True, f"Enrolled {name} from {turns} turn(s) of their speech"
+
+    @component_action(
+        description={
+            "type": "function",
+            "function": {
+                "name": "forget_speaker",
+                "description": (
+                    "Forget the voice of a person, so that they are no longer "
+                    "recognized when they speak."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "The person's name"}
+                    },
+                    "required": ["name"],
+                },
+            },
+        }
+    )
+    def forget_speaker(self, name: str) -> ActionReturnType:
+        """Forget a person who was enrolled. One given in `speakers` is enrolled
+        again at the next start.
+
+        :param name: The person's name
+        :return: Whether they were forgotten, and a message
+        :rtype: ActionReturnType
+        """
+        if not self.speaker_recognizer:
+            return False, "Speaker recognition is not enabled"
+        if not self.speaker_recognizer.forget(name):
+            return False, f"Nobody is enrolled as {name}"
+        return True, f"Forgot {name}"
 
     def _handle_websocket_streaming(self):
         """Not used -- audio is not streamed to the model."""
