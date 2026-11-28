@@ -230,6 +230,9 @@ class SemanticRouter(LLM):
         # Initialize internal state
         self._current_payload: Optional[str] = None
         self._speaker = ""  # who spoke the text being routed, if known
+        self._done = True  # whether the text being routed ends its turn
+        # the last interim text routed and where it went (turn, text, routes)
+        self._interim = (0, "", [])
         self._route_funcs: Dict[str, Callable] = {}
 
     def _get_route_name(
@@ -400,6 +403,10 @@ class SemanticRouter(LLM):
             )
             return
 
+        # Record the route an interim text took
+        if not self._done and route_name not in self._interim[2]:
+            self._interim[2].append(route_name)
+
         # route.routes_to here is guaranteed to be Topic or List[Topic]
         # because _config_routes converts Actions to Event Topics.
         targets = (
@@ -408,9 +415,14 @@ class SemanticRouter(LLM):
 
         for target in targets:
             # We strictly expect Topics here (either external or internal event topics)
-            self.publishers_dict[target.name].publish(
-                payload, turn_id=self._turn, speaker=self._speaker
-            )
+            publisher = self.publishers_dict[target.name]
+            if self._done:
+                publisher.publish(payload, turn_id=self._turn, speaker=self._speaker)
+            # An interim text only goes to StreamingString topics
+            elif publisher.output_topic.msg_type is StreamingString:
+                publisher.publish(
+                    payload, turn_id=self._turn, speaker=self._speaker, done=False
+                )
 
     def _initialize_vector_routes(self):
         """(VECTOR MODE) Create routes by saving route samples in the database."""
@@ -599,10 +611,15 @@ class SemanticRouter(LLM):
         if not trigger:
             return
 
-        # Do not process text that is still being streamed
+        # Do not process text that is still being streamed. An interim text of
+        # a turn is routed when `interim_routing` is enabled.
         msg = kwargs.get("msg")
-        if not getattr(msg, "done", True):
+        done = getattr(msg, "done", True)
+        if not done and (
+            getattr(msg, "stream", False) or not self._internal_config.interim_routing  # type: ignore
+        ):
             return
+        self._done = done
         self._turn = getattr(msg, "turn_id", 0)
         self._speaker = getattr(msg, "speaker", "")
 
@@ -611,6 +628,16 @@ class SemanticRouter(LLM):
 
         if not self._current_payload:
             return
+
+        # Send same turn texts to the same route without rerouting
+        routed = (self._turn, self._current_payload) == self._interim[:2]
+        if routed and self._interim[2]:
+            for route_name in self._interim[2]:
+                self._publish_to_route(route_name, self._current_payload)
+            return
+        self._interim = (
+            (self._turn, self._current_payload, []) if not done else (0, "", [])
+        )
 
         self.get_logger().debug(f"Routing payload: {self._current_payload}")
 

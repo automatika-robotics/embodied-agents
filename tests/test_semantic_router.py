@@ -317,3 +317,84 @@ class TestDecisionMode:
             router.custom_on_configure()
         sent = decision_client.inference.call_args.args[0]
         assert "route" in sent["questions"]
+
+
+class TestInterimRouting:
+    """With `interim_routing` a text marked as not done is routed as well, and the
+    text that ends the turn follows it"""
+
+    @pytest.fixture
+    def router(self, rclpy_init, decision_client):
+        """A decision mode router with a route to a `StreamingString` topic and
+        one to a plain topic, hearing a `StreamingString` topic"""
+        chat = Topic(name="chat", msg_type="StreamingString")
+        routes = [
+            Route(routes_to=Topic(name="nav", msg_type="String"), samples=["go to"]),
+            Route(routes_to=chat, samples=["hello"]),
+        ]
+        router = decision_router(
+            decision_client,
+            routes,
+            config=SemanticRouterConfig(router_name="interim", interim_routing=True),
+            name="interim_router",
+        )
+        router.publishers_dict["chat"].output_topic = chat
+        router.heard = Topic(name="in", msg_type="StreamingString")
+        callback = router.heard.msg_type.callback(router.heard)
+        router.trig_callbacks = {"in": callback}
+        return router
+
+    @staticmethod
+    def _hear(router, text, **streaming):
+        callback = router.trig_callbacks["in"]
+        callback.callback(StreamingString.convert(text, turn_id=7, **streaming))
+        router._execution_step(topic=router.heard, msg=callback.msg)
+
+    def test_without_it_an_interim_text_is_not_routed(self, router, decision_client):
+        router._internal_config.interim_routing = False
+        self._hear(router, "Hello there", done=False)
+
+        decision_client.inference.assert_not_called()
+        router.publishers_dict["chat"].publish.assert_not_called()
+
+    def test_an_interim_text_is_sent_on_as_one(self, router, decision_client):
+        decision_client.inference.return_value = decision_answer("chat", 0.9)
+        self._hear(router, "Hello there", done=False, speaker="ana")
+
+        router.publishers_dict["chat"].publish.assert_called_once_with(
+            "Hello there", turn_id=7, speaker="ana", done=False
+        )
+
+    def test_an_interim_text_is_not_sent_to_a_plain_topic(self, router):
+        self._hear(router, "Go to the kitchen", done=False)
+
+        router.publishers_dict["nav"].publish.assert_not_called()
+
+    def test_the_text_that_ends_the_turn_follows_it_without_being_routed_again(
+        self, router, decision_client
+    ):
+        self._hear(router, "Go to the kitchen", done=False)
+        self._hear(router, "Go to the kitchen")
+
+        decision_client.inference.assert_called_once()
+        router.publishers_dict["nav"].publish.assert_called_once_with(
+            "Go to the kitchen", turn_id=7, speaker=""
+        )
+
+    def test_a_turn_that_ends_with_other_words_is_routed_anew(
+        self, router, decision_client
+    ):
+        decision_client.inference.return_value = decision_answer("chat", 0.9)
+        self._hear(router, "Hello", done=False)
+        decision_client.inference.return_value = decision_answer("nav", 0.9)
+        self._hear(router, "Hello, go to the kitchen")
+
+        assert decision_client.inference.call_count == 2
+        router.publishers_dict["nav"].publish.assert_called_once_with(
+            "Hello, go to the kitchen", turn_id=7, speaker=""
+        )
+
+    def test_a_text_still_being_streamed_is_not_routed(self, router, decision_client):
+        self._hear(router, "Head over to", stream=True, done=False)
+
+        decision_client.inference.assert_not_called()
