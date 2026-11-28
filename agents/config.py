@@ -1132,9 +1132,10 @@ class SpeechToTextConfig(ModelComponentConfig):
     :type max_silence_duration_ms: int
 
     :param non_interrupting_phrases: Short phrases that do not interrupt a reply.
-                                     Said while a reply is spoken, the reply goes on
+                                     Said while a reply is spoken, alone or one after
+                                     another ("yeah, okay"), the reply goes on
                                      and they are not answered.
-                                     Matched without case and trailing punctuation. The
+                                     Matched without case and punctuation. The
                                      defaults are English, give those of the language
                                      spoken. Only used if `enable_vad` is True and
                                      `enable_wakeword` is False.

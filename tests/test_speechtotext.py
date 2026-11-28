@@ -850,6 +850,46 @@ class TestSTTSpeechOverAReply:
         ]
         stt.publishers_dict["out"].publish.assert_not_called()
 
+    def test_a_turn_made_up_only_of_such_phrases_is_dismissed(
+        self, stt, mock_model_client
+    ):
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=600)
+        self._transcribe(stt, mock_model_client, "Yeah, okay. Got it")
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_CANCELLED, 8),
+        ]
+        stt.publishers_dict["out"].publish.assert_not_called()
+
+    def test_such_a_phrase_among_other_words_interrupts(self, stt, mock_model_client):
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=600)
+        self._transcribe(stt, mock_model_client, "Okay, stop.")
+
+        assert self._signals_sent(stt)[-1] == (VoiceSignal.INTERRUPTED, 8)
+        stt.publishers_dict["out"].publish.assert_called_once()
+
+    def test_a_word_that_starts_with_such_a_phrase_interrupts(
+        self, stt, mock_model_client
+    ):
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Yesterday.")
+
+        assert self._signals_sent(stt)[-1] == (VoiceSignal.INTERRUPTED, 8)
+        stt.publishers_dict["out"].publish.assert_called_once()
+
+    def test_nothing_is_dismissed_without_such_phrases(self, stt, mock_model_client):
+        stt.config.non_interrupting_phrases = []
+        self._hear(stt, VADStatus.START)
+        self._hear(stt, VADStatus.END, speech_ms=400)
+        self._transcribe(stt, mock_model_client, "Yeah.")
+
+        assert self._signals_sent(stt)[-1] == (VoiceSignal.INTERRUPTED, 8)
+        stt.publishers_dict["out"].publish.assert_called_once()
+
     def test_an_unknown_voice_is_dismissed_when_unknown_speakers_are_ignored(
         self, stt, mock_model_client
     ):

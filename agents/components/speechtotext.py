@@ -1,4 +1,5 @@
 import queue
+import re
 import threading
 import time
 from collections import deque
@@ -24,7 +25,6 @@ from ..utils import (
     load_model,
     load_model_archive,
     load_model_repo,
-    matches_phrase,
     validate_func_args,
 )
 from ..utils.local_models import default_local_model
@@ -523,6 +523,15 @@ class SpeechToText(ModelComponent):
         at a pause."""
         heard, transcript, speaker = None, None, ""
         recognition = ThreadPoolExecutor(max_workers=1)
+        # A turn made up only of non-interrupting phrases
+        phrases = [
+            phrase.strip().lower().rstrip(".!?,;:")
+            for phrase in self.config.non_interrupting_phrases
+            if phrase.strip()
+        ]
+        only_phrases = re.compile(
+            rf"(?:(?:{'|'.join(map(re.escape, phrases))})(?:[\s.,!?;:]+|$))+"
+        )
         while (utterance := self.utterances.get()) is not None:
             speech, turn, ended = utterance
             # Speech that was transcribed at its pause is not transcribed again
@@ -543,17 +552,16 @@ class SpeechToText(ModelComponent):
                 and self.speaker_recognizer is not None
                 and not speaker
             )
-            # NOTE: An undecided turn is judged at its end, or at a pause if it 
+            # NOTE: An undecided turn is judged at its end, or at a pause if it
             # started before the reply was spoken and its voice is known
             if turn == self._undecided and (
                 ended or (self._before_reply and not unknown)
             ):
-                # A non-interrupting phrase leaves the reply alone and is not answered
-                said = (transcript or {}).get("output")
-                phrases = self.config.non_interrupting_phrases
+                # leave the reply alone with non-interrupting phrases
+                said = (transcript or {}).get("output") or ""
                 dismissed = unknown or (
                     not self._before_reply
-                    and any(matches_phrase(said, p) for p in phrases)
+                    and bool(phrases and only_phrases.fullmatch(said.strip().lower()))
                 )
                 self._signal_decision(turn, dismissed)
                 if dismissed:
