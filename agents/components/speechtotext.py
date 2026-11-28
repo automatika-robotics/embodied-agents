@@ -121,6 +121,8 @@ class SpeechToText(ModelComponent):
         self._speaking = False  # while the speaker says it is speaking a reply
         self._undecided = 0  # turn started over a reply and not yet judged
         self._speech_start = 0  # sample at which the speech being heard started
+        # the last voice check of speech over a reply (turn, second check)
+        self._voice_checked = (0, False)
         self.speaker_recognizer = None  # loaded at activation, if enabled
 
         super().__init__(
@@ -322,7 +324,7 @@ class SpeechToText(ModelComponent):
         length = self.vad_iterator.speech_end - self._speech_start
         longest = self.config.interrupt_after_ms * self.config._sample_rate / 1000
         if self._undecided and length > longest:
-            self._judge(self._undecided, dismissed=False)
+            self._judge_by_length(self._undecided)
 
         # if wake word is enabled then store speech when its triggered
         if self.config.enable_wakeword:
@@ -454,7 +456,7 @@ class SpeechToText(ModelComponent):
         else:
             self._undecided = self._turn
 
-    def _judge(self, turn: int, dismissed: bool) -> None:
+    def _signal_decision(self, turn: int, dismissed: bool) -> None:
         """Publish, once, that a turn the user started over a reply interrupts
         it, or that it is dismissed and the reply goes on.
 
@@ -467,6 +469,39 @@ class SpeechToText(ModelComponent):
         self._signals.publish(
             VoiceSignal.TURN_CANCELLED if dismissed else VoiceSignal.INTERRUPTED, turn
         )
+
+    def _judge_by_length(self, turn: int) -> None:
+        """Judge a turn whose speech over a reply is longer than
+        `interrupt_after_ms`: it interrupts the reply. With
+        `ignore_unknown_speakers` it does so only if its voice is known, and a
+        voice still not known after two seconds of speech no longer holds the
+        reply back.
+
+        :param turn: The turn judged
+        """
+        recognizer = self.speaker_recognizer
+        if not self.config.ignore_unknown_speakers or recognizer is None:
+            self._signal_decision(turn, dismissed=False)
+            return
+        # NOTE: The voice of the speech so far is checked twice. Now and once
+        # more after two seconds of speech
+        spoken = self.vad_iterator.speech_end - self._speech_start
+        waited = spoken > 2 * self.config._sample_rate  # check for 2 seconds
+        if self._voice_checked == (turn, waited):
+            return
+        # 2 seconds have elapsed
+        self._voice_checked = (turn, waited)
+        speech = np.frombuffer(b"".join(self.speech_buffer), dtype=np.int16)
+
+        def check():
+            if recognizer(speech.astype(np.float32), turn):
+                self._signal_decision(turn, dismissed=False)
+            # The turn is judged again when it ends
+            elif waited and self._signals:
+                self._signals.publish(VoiceSignal.TURN_CANCELLED, turn)
+
+        # run check in a seperate thread to not block the callback
+        threading.Thread(target=check, daemon=True).start()
 
     def _voice_signal_callback(self, msg) -> None:
         """Keep track of whether a reply is awaited or being spoken"""
@@ -507,7 +542,7 @@ class SpeechToText(ModelComponent):
                 said = (transcript or {}).get("output")
                 phrases = self.config.non_interrupting_phrases
                 dismissed = unknown or any(matches_phrase(said, p) for p in phrases)
-                self._judge(turn, dismissed)
+                self._signal_decision(turn, dismissed)
                 if dismissed:
                     continue
             if ended and transcript and not unknown:

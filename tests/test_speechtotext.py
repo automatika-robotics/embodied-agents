@@ -937,6 +937,93 @@ class TestSTTSpeechOverAReply:
         assert self._signals_sent(stt) == interrupted
         stt.publishers_dict["out"].publish.assert_called_once()
 
+    @pytest.fixture
+    def gating(self, stt):
+        """The listener ignoring unknown speakers, hearing a voice it does not
+        know, with the checks of the voice it has started"""
+        stt.config.ignore_unknown_speakers = True
+        stt.speaker_recognizer = MagicMock(return_value="")
+        stt.checks, thread = [], threading.Thread
+
+        def started(*args, **kwargs):
+            # the checks are the daemon threads, the others transcribe
+            stt.checks += [thread(*args, **kwargs)] if kwargs.get("daemon") else []
+            return stt.checks[-1] if kwargs.get("daemon") else thread(*args, **kwargs)
+
+        with patch("agents.components.speechtotext.threading.Thread", started):
+            yield stt
+
+    @staticmethod
+    def _checked(stt):
+        """Wait for the checks started to be over. Gives how many there were"""
+        for check in stt.checks:
+            check.join(timeout=2)
+        return len(stt.checks)
+
+    def test_long_speech_in_a_known_voice_interrupts(self, gating):
+        gating.speaker_recognizer.return_value = "ana"
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, speech_ms=1032)
+
+        assert self._checked(gating) == 1
+        speech, turn = gating.speaker_recognizer.call_args.args
+        assert (len(speech), speech.dtype, turn) == (512, np.float32, 8)
+        assert self._signals_sent(gating) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+
+    def test_long_speech_in_an_unknown_voice_holds_the_reply_for_two_seconds(
+        self, gating, mock_model_client
+    ):
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, speech_ms=1032)
+        self._hear(gating, speech_ms=1500)
+        assert self._checked(gating) == 1
+        assert self._signals_sent(gating) == [(VoiceSignal.USER_STARTED, 8)]
+
+        # checked once more after two seconds of speech, then the reply goes on
+        self._hear(gating, speech_ms=2032)
+        self._hear(gating, speech_ms=3000)
+        assert self._checked(gating) == 2
+        assert self._signals_sent(gating)[-1] == (VoiceSignal.TURN_CANCELLED, 8)
+
+        self._hear(gating, VADStatus.END, speech_ms=3000)
+        self._transcribe(gating, mock_model_client, "Stop that.")
+        assert VoiceSignal.INTERRUPTED not in dict(self._signals_sent(gating))
+        gating.publishers_dict["out"].publish.assert_not_called()
+
+    def test_a_voice_known_only_after_two_seconds_interrupts(self, gating):
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, speech_ms=1032)
+        assert self._checked(gating) == 1
+        gating.speaker_recognizer.return_value = "ana"
+        self._hear(gating, speech_ms=2032)
+
+        assert self._checked(gating) == 2
+        assert self._signals_sent(gating) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+
+    def test_a_voice_known_only_at_the_end_of_the_turn_interrupts_then(
+        self, gating, mock_model_client
+    ):
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, speech_ms=1032)
+        self._hear(gating, speech_ms=2032)
+        assert self._checked(gating) == 2
+        gating.speaker_recognizer.return_value = "ana"
+        self._hear(gating, VADStatus.END, speech_ms=3000)
+        self._transcribe(gating, mock_model_client, "Stop that.")
+
+        assert self._signals_sent(gating) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_CANCELLED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+        gating.publishers_dict["out"].publish.assert_called_once()
+
     def test_the_length_of_speech_is_counted_from_its_start(self, stt):
         stt.vad_iterator.current_sample = 5 * stt.config._sample_rate
         self._hear(stt, VADStatus.START, speech_ms=5000)
