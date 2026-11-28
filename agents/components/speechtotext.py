@@ -514,7 +514,9 @@ class SpeechToText(ModelComponent):
         if msg.kind == VoiceSignal.AGENT_STARTED:
             self._replying = self._speaking = True
         elif msg.kind == VoiceSignal.AGENT_STOPPED:
-            self._replying = self._speaking = False
+            self._speaking = False
+            # A reply cut short by a later turn leaves that turn's reply awaited
+            self._replying = not msg.complete and 0 < msg.turn_id < self._turn
         self.vad_iterator.agent_speaking = self._speaking
 
     def _transcribe_utterances(self) -> None:

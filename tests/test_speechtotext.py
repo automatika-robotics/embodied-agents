@@ -1165,6 +1165,38 @@ class TestSTTSpeechOverAReply:
 
         assert self._signals_sent(awaited) == [(VoiceSignal.USER_STARTED, 8)]
 
+    def test_a_reply_is_awaited_after_a_turn_cut_the_one_before_at_its_end(
+        self, gating, mock_model_client
+    ):
+        # a short turn in a known voice stops the reply when it ends
+        gating.speaker_recognizer.return_value = "ana"
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, VADStatus.END, speech_ms=400)
+        self._transcribe(gating, mock_model_client, "Wait.")
+        gating._voice_signal_callback(
+            VoiceSignal.convert(VoiceSignal.AGENT_STOPPED, turn_id=7)
+        )
+        gating.utterances = queue.Queue()
+
+        # a voice that is not known then does not hold its reply back for good
+        gating.speaker_recognizer.return_value = ""
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, VADStatus.END, speech_ms=400)
+        self._transcribe(gating, mock_model_client, "Is it on?")
+
+        assert self._signals_sent(gating)[2:] == [
+            (VoiceSignal.USER_STARTED, 9),
+            (VoiceSignal.TURN_CANCELLED, 9),
+        ]
+
+    def test_a_reply_spoken_to_its_end_leaves_none_awaited(self, stt):
+        self._hear(stt, VADStatus.START)
+        stt._voice_signal_callback(
+            VoiceSignal.convert(VoiceSignal.AGENT_STOPPED, turn_id=7, complete=True)
+        )
+
+        assert not stt._replying
+
     def test_the_length_of_speech_is_counted_from_its_start(self, stt):
         stt.vad_iterator.current_sample = 5 * stt.config._sample_rate
         self._hear(stt, VADStatus.START, speech_ms=5000)
