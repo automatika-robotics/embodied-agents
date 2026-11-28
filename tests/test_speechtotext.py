@@ -1024,6 +1024,107 @@ class TestSTTSpeechOverAReply:
         ]
         gating.publishers_dict["out"].publish.assert_called_once()
 
+    @pytest.fixture
+    def awaited(self, gating):
+        """The listener ignoring unknown speakers, with the reply to the last
+        turn awaited and not yet spoken"""
+        gating._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STOPPED))
+        gating._replying = True
+        return gating
+
+    def test_an_unknown_voice_does_not_interrupt_a_reply_that_is_awaited(
+        self, awaited, mock_model_client
+    ):
+        self._hear(awaited, VADStatus.START)
+        assert self._signals_sent(awaited) == [(VoiceSignal.USER_STARTED, 8)]
+
+        self._hear(awaited, VADStatus.END, speech_ms=400)
+        self._transcribe(awaited, mock_model_client, "Stop.")
+        assert self._signals_sent(awaited) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_CANCELLED, 8),
+        ]
+        awaited.publishers_dict["out"].publish.assert_not_called()
+
+    def test_a_known_voice_interrupts_a_reply_that_is_awaited_whatever_it_says(
+        self, awaited, mock_model_client
+    ):
+        awaited.speaker_recognizer.return_value = "ana"
+        self._hear(awaited, VADStatus.START)
+        self._hear(awaited, VADStatus.END, speech_ms=400)
+        self._transcribe(awaited, mock_model_client, "Yes.")
+
+        assert self._signals_sent(awaited) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+        awaited.publishers_dict["out"].publish.assert_called_once_with(
+            "Yes.", turn_id=8, stamp=awaited.get_ros_time.return_value, speaker="ana"
+        )
+
+    def test_long_speech_in_a_known_voice_interrupts_a_reply_that_is_awaited(
+        self, awaited
+    ):
+        awaited.speaker_recognizer.return_value = "ana"
+        self._hear(awaited, VADStatus.START)
+        self._hear(awaited, speech_ms=1032)
+
+        assert self._checked(awaited) == 1
+        assert self._signals_sent(awaited) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+
+    def test_a_known_voice_is_answered_after_an_unknown_one_was_ignored(
+        self, gating, mock_model_client
+    ):
+        # nothing is spoken or awaited when a voice that is not known speaks
+        gating._voice_signal_callback(VoiceSignal.convert(VoiceSignal.AGENT_STOPPED))
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, VADStatus.END, speech_ms=900)
+        self._transcribe(gating, mock_model_client, "Is it on?")
+        gating.publishers_dict["out"].publish.assert_not_called()
+        gating.utterances = queue.Queue()
+
+        gating.speaker_recognizer.return_value = "ana"
+        self._hear(gating, VADStatus.START)
+        self._hear(gating, VADStatus.END, speech_ms=400)
+        self._transcribe(gating, mock_model_client, "Yes.")
+        gating.publishers_dict["out"].publish.assert_called_once_with(
+            "Yes.", turn_id=9, stamp=gating.get_ros_time.return_value, speaker="ana"
+        )
+
+    def test_the_wake_phrase_interrupts_a_reply_that_is_awaited_at_once(self, awaited):
+        awaited.config.enable_wakeword = True
+        awaited._signal_user_started()
+
+        assert self._signals_sent(awaited) == [
+            (VoiceSignal.USER_STARTED, 7),
+            (VoiceSignal.INTERRUPTED, 7),
+        ]
+
+    def test_a_known_voice_interrupts_a_reply_that_is_awaited_at_its_first_pause(
+        self, awaited, mock_model_client
+    ):
+        awaited.speaker_recognizer.return_value = "ana"
+        self._hear(awaited, VADStatus.START)
+        self._hear(awaited, VADStatus.PAUSE, speech_ms=400)
+        self._transcribe(awaited, mock_model_client, "Stop.")
+
+        assert self._signals_sent(awaited) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.INTERRUPTED, 8),
+        ]
+
+    def test_an_unknown_voice_is_not_judged_at_a_pause(
+        self, awaited, mock_model_client
+    ):
+        self._hear(awaited, VADStatus.START)
+        self._hear(awaited, VADStatus.PAUSE, speech_ms=400)
+        self._transcribe(awaited, mock_model_client, "Stop.")
+
+        assert self._signals_sent(awaited) == [(VoiceSignal.USER_STARTED, 8)]
+
     def test_the_length_of_speech_is_counted_from_its_start(self, stt):
         stt.vad_iterator.current_sample = 5 * stt.config._sample_rate
         self._hear(stt, VADStatus.START, speech_ms=5000)

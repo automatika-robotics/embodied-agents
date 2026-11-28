@@ -120,6 +120,7 @@ class SpeechToText(ModelComponent):
         self._replying = False  # from the end of a turn until its reply stops
         self._speaking = False  # while the speaker says it is speaking a reply
         self._undecided = 0  # turn started over a reply and not yet judged
+        self._before_reply = False  # whether it started before the reply was spoken
         self._speech_start = 0  # sample at which the speech being heard started
         # the last voice check of speech over a reply (turn, second check)
         self._voice_checked = (0, False)
@@ -443,18 +444,23 @@ class SpeechToText(ModelComponent):
     def _signal_user_started(self) -> None:
         """Publish that the user started speaking. If the reply to their last
         turn is awaited they interrupt it. If it is being spoken, whether they
-        do is judged from the length of their speech or from its words"""
+        do is judged from the length of their speech or from its words. With
+        `ignore_unknown_speakers` they interrupt an awaited reply only once
+        their voice is known"""
         if not self._signals:
             return
         self._signals.publish(VoiceSignal.USER_STARTED, self._turn)
         if not self._replying:
             return
-        # Interrupt after the wake phrase, or when no speaker has said that it
-        # is speaking
-        if self.config.enable_wakeword or not self._speaking:
+        # check if only known voices need to be gated on
+        gated = self.config.ignore_unknown_speakers and self.speaker_recognizer
+        # Interrupt after the wake phrase, or when reply not spoken yet or
+        # known voices gate doesnt apply
+        if self.config.enable_wakeword or not (self._speaking or gated):
             self._signals.publish(VoiceSignal.INTERRUPTED, self._turn)
         else:
             self._undecided = self._turn
+            self._before_reply = not self._speaking
 
     def _signal_decision(self, turn: int, dismissed: bool) -> None:
         """Publish, once, that a turn the user started over a reply interrupts
@@ -537,11 +543,18 @@ class SpeechToText(ModelComponent):
                 and self.speaker_recognizer is not None
                 and not speaker
             )
-            if ended and turn == self._undecided:
+            # NOTE: An undecided turn is judged at its end, or at a pause if it 
+            # started before the reply was spoken and its voice is known
+            if turn == self._undecided and (
+                ended or (self._before_reply and not unknown)
+            ):
                 # A non-interrupting phrase leaves the reply alone and is not answered
                 said = (transcript or {}).get("output")
                 phrases = self.config.non_interrupting_phrases
-                dismissed = unknown or any(matches_phrase(said, p) for p in phrases)
+                dismissed = unknown or (
+                    not self._before_reply
+                    and any(matches_phrase(said, p) for p in phrases)
+                )
                 self._signal_decision(turn, dismissed)
                 if dismissed:
                     continue

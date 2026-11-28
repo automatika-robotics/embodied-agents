@@ -1236,9 +1236,9 @@ class SpeechToTextConfig(ModelComponentConfig):
     :param ignore_unknown_speakers: Leave what is said in a voice that is not known
                                     unanswered, so that only the people in `speakers`
                                     and those enrolled while running are listened to.
-                                    Said over a reply, it does not stop the reply,
-                                    which waits for at most two seconds of such
-                                    speech and then goes on. The voice
+                                    Said over a reply or before one starts, it does
+                                    not stop the reply, which waits for at most two
+                                    seconds of such speech and then goes on. The voice
                                     of a short turn is often not recognized, so short
                                     commands may be left unanswered too. A lower
                                     `speaker_threshold` lets in more of them, and
