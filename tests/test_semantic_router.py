@@ -4,7 +4,7 @@ import pytest
 from unittest.mock import MagicMock, PropertyMock, patch
 
 from agents.config import SemanticRouterConfig, LLMConfig
-from agents.ros import Topic, Route, StreamingString
+from agents.ros import Action, Topic, Route, StreamingString
 from agents.components.llm import LLM
 from agents.components.semantic_router import SemanticRouter, RouterMode
 from agents.clients.model_base import ModelClient
@@ -317,6 +317,132 @@ class TestDecisionMode:
             router.custom_on_configure()
         sent = decision_client.inference.call_args.args[0]
         assert "route" in sent["questions"]
+
+
+class TestQuestionRoutes:
+    """In decision mode a route can be decided by a yes/no question of its own,
+    asked with the choice among the other routes"""
+
+    ASKED = "Is the person telling the robot to stop?"
+
+    def _router(self, client, routes, yes, name="question_router", **stop):
+        """A decision mode router with a `stop` route decided by a question,
+        and the model's answer to it"""
+        stop_route = Route(
+            routes_to=Topic(name="stop", msg_type="String"), question=self.ASKED, **stop
+        )
+        client.inference.return_value = decision_answer("nav", 0.9)
+        client.inference.return_value["output"]["stop?"] = {"noul": yes}
+        router = decision_router(client, [*routes, stop_route], name=name)
+        router.publishers_dict["stop"] = MagicMock()
+        return router
+
+    def test_the_question_is_asked_with_the_choice_among_the_other_routes(
+        self, rclpy_init, routes, decision_client
+    ):
+        router = self._router(decision_client, routes, yes=0.1)
+
+        router._decision_mode_execution_step()
+
+        questions = decision_client.inference.call_args.args[0]["questions"]
+        assert questions["stop?"] == {"type": "noul", "instructions": self.ASKED}
+        assert set(questions["route"]["criteria"]) == {"nav", "chat"}
+
+    def test_a_yes_takes_the_route_whatever_the_choice(
+        self, rclpy_init, routes, decision_client
+    ):
+        router = self._router(decision_client, routes, yes=0.93)
+
+        router._decision_mode_execution_step()
+
+        router.publishers_dict["stop"].publish.assert_called_once_with(
+            "Head over to the living room", turn_id=0, speaker=""
+        )
+        router.publishers_dict["nav"].publish.assert_not_called()
+
+    def test_without_a_yes_the_choice_is_taken(
+        self, rclpy_init, routes, decision_client
+    ):
+        router = self._router(decision_client, routes, yes=0.5)
+
+        router._decision_mode_execution_step()
+
+        router.publishers_dict["nav"].publish.assert_called_once()
+        router.publishers_dict["stop"].publish.assert_not_called()
+
+    def test_how_sure_the_yes_must_be_is_set_on_the_route(
+        self, rclpy_init, routes, decision_client
+    ):
+        router = self._router(decision_client, routes, yes=0.5, decision_threshold=0.4)
+
+        router._decision_mode_execution_step()
+
+        router.publishers_dict["stop"].publish.assert_called_once()
+
+    def test_of_several_yeses_the_first_route_in_the_list_is_taken(
+        self, rclpy_init, routes, decision_client
+    ):
+        asked = [
+            Route(
+                routes_to=Topic(name=name, msg_type="String"),
+                question=f"Is the person telling the robot to {name}?",
+            )
+            for name in ("stop", "wait")
+        ]
+        decision_client.inference.return_value = decision_answer("nav", 0.9)
+        decision_client.inference.return_value["output"].update({
+            "stop?": {"noul": 0.85},
+            "wait?": {"noul": 0.95},
+        })
+        router = decision_router(
+            decision_client, [*routes, *asked], name="two_questions"
+        )
+        router.publishers_dict.update(stop=MagicMock(), wait=MagicMock())
+
+        router._decision_mode_execution_step()
+
+        router.publishers_dict["stop"].publish.assert_called_once()
+        router.publishers_dict["wait"].publish.assert_not_called()
+
+    def test_with_questions_only_no_choice_is_asked(self, rclpy_init, decision_client):
+        router = self._router(decision_client, [], yes=0.93, name="questions_only")
+
+        router._decision_mode_execution_step()
+
+        assert list(decision_client.inference.call_args.args[0]["questions"]) == [
+            "stop?"
+        ]
+        router.publishers_dict["stop"].publish.assert_called_once()
+
+    def test_a_route_to_actions_keeps_its_question(
+        self, rclpy_init, routes, decision_client
+    ):
+        def halt():
+            return True
+
+        route = Route(routes_to=Action(method=halt), question=self.ASKED)
+        router = decision_router(decision_client, [*routes, route], name="halting")
+
+        assert router.routes_dict["internal_router_event/halting/halt"].question
+
+    def test_a_route_needs_samples_or_a_question(self):
+        with pytest.raises(ValueError, match="samples, or a question"):
+            Route(routes_to=Topic(name="stop", msg_type="String"))
+
+    def test_only_a_decision_model_can_route_by_a_question(
+        self, rclpy_init, routes, mock_db_client
+    ):
+        stop_route = Route(
+            routes_to=Topic(name="stop", msg_type="String"), question=self.ASKED
+        )
+        with pytest.raises(ValueError, match="Give the router a decision model"):
+            SemanticRouter(
+                inputs=[Topic(name="in", msg_type="String")],
+                routes=[*routes, stop_route],
+                db_client=mock_db_client,
+                config=SemanticRouterConfig(router_name="test_router"),
+                component_name="vector_router_with_a_question",
+            )
 
 
 class TestInterimRouting:

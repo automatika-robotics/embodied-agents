@@ -32,7 +32,7 @@ class SemanticRouter(LLM):
     This component can operate in three modes:
     1. **Vector Mode (Standard):** Uses a vector database to route inputs based on embedding similarity to route samples.
     2. **LLM Mode (Agentic):** Uses an LLM to intelligently analyze intent and route inputs via function calling.
-    3. **Decision Mode:** Uses a decision model to choose the route in one forward pass, without generating text. The model reads the intent of the input, as an LLM does, and gives a confidence for its choice, which works as the distance threshold does in vector mode.
+    3. **Decision Mode:** Uses a decision model to choose the route in one forward pass, without generating text. The model reads the intent of the input, as an LLM does, and gives a confidence for its choice, which works as the distance threshold does in vector mode. In this mode a route can also be given a yes/no `question` of its own instead of samples. It is asked in the same forward pass, and on a yes the input only goes to that route.
 
     The mode is determined automatically based on the client provided (`db_client` vs `model_client`, and for a `model_client`, whether its model is an LLM or a decision model).
 
@@ -99,9 +99,15 @@ class SemanticRouter(LLM):
     # ... define topics and routes ...
     model_client = GenericHTTPClient(GenericDecisionModel(name="lev", checkpoint="lev"), port=8090)
 
+    # A route decided by a question of its own, here to actions of other components
+    stop_route = Route(
+        routes_to=[Action(method=cortex.cancel_main_goal), Action(method=tts.stop_playback)],
+        question="Is the person telling the robot to stop?",
+    )
+
     router = SemanticRouter(
         inputs=[input_text],
-        routes=[route1, route2],
+        routes=[route1, route2, stop_route],
         default_route=route1,
         model_client=model_client,
         config=SemanticRouterConfig(router_name="my_decision_router", minimum_confidence=0.3),
@@ -129,7 +135,12 @@ class SemanticRouter(LLM):
         # Prepare output topics
         self.routes_dict: Dict[str, Route] = {}
         self._action_routes: Dict[Event, Union[Action, List[Action]]] = {}
-        topic_routes: List[Topic] = self._config_routes(inputs, routes, component_name)
+        topic_routes: List[Topic] = self._config_routes(
+            inputs,
+            routes,
+            component_name,
+            by_decision=bool(model_client and model_client.supports_decisions),
+        )
 
         # validate outputs, inputs will be validated in parent
         self._validate_topics(topic_routes, self.allowed_outputs, "Outputs")
@@ -251,9 +262,16 @@ class SemanticRouter(LLM):
         raise ValueError(f"Unsupported route entity type: {type(entity)}")
 
     def _config_routes(
-        self, inputs: List[Topic], routes: List[Route], component_name: str
+        self,
+        inputs: List[Topic],
+        routes: List[Route],
+        component_name: str,
+        by_decision: bool,
     ) -> List[Topic]:
-        """Configure routes"""
+        """Configure routes
+
+        :param by_decision: Whether a decision model routes
+        """
         route_topics = []
 
         for route in routes:
@@ -263,6 +281,12 @@ class SemanticRouter(LLM):
             if route_name in self.routes_dict:
                 raise ValueError(
                     f"Duplicate route detected: '{route_name}'. Routes must have unique destination names."
+                )
+
+            # Only a decision model can answer a route's question
+            if not route.samples and not by_decision:
+                raise ValueError(
+                    f"Route '{route_name}' has a question and no samples. Give the router a decision model, or the route samples."
                 )
 
             # Determine the type of the route target (Topic/List[Topic] OR Action/List[Action])
@@ -290,7 +314,12 @@ class SemanticRouter(LLM):
                 route_topics.append(event_topic)
 
                 # Create a new route based on the new topic
-                new_route = Route(routes_to=event_topic, samples=route.samples)
+                new_route = Route(
+                    routes_to=event_topic,
+                    samples=route.samples,
+                    question=route.question,
+                    decision_threshold=route.decision_threshold,
+                )
                 self.routes_dict[event_topic.name] = (
                     new_route  # use the event topic name
                 )
@@ -486,19 +515,26 @@ class SemanticRouter(LLM):
 
     def _setup_decision_routes(self, routes: Dict[str, Route]):
         """(DECISION MODE) Make the routes the options of one choice question,
-        each described by its samples."""
+        each described by its samples. A route with a question of its own is
+        not an option: its question is asked in the same request."""
         self.get_logger().info("Initializing all routes in DECISION MODE")
-        self._route_question = {
-            "route": {
+        self._route_question: Dict[str, Dict] = {
+            f"{name}?": {"type": "noul", "instructions": route.question}
+            for name, route in routes.items()
+            if route.question
+        }
+        criteria = {
+            name: "Use this for intents like: "
+            + ", ".join(f"'{s}'" for s in route.samples)
+            for name, route in routes.items()
+            if not route.question
+        }
+        if criteria:
+            self._route_question["route"] = {
                 "type": "choice",
                 "instructions": "Which route should handle this input?",
-                "criteria": {
-                    name: "Use this for intents like: "
-                    + ", ".join(f"'{s}'" for s in route.samples)
-                    for name, route in routes.items()
-                },
+                "criteria": criteria,
             }
-        }
 
     def _vector_mode_execution_step(self):
         """Vector mode execution"""
@@ -575,13 +611,28 @@ class SemanticRouter(LLM):
             "state": self._current_payload,
             "questions": self._route_question,
         })
-        answer = result["output"]["route"] if result else None
+        output = result["output"] if result else {}
+        answer = output.get("route")
+        # A yes to a route's own question takes the route, whatever the choice
+        asked = next(
+            (
+                name
+                for name, route in self.routes_dict.items()
+                if route.question
+                and output
+                and output[f"{name}?"]["noul"] >= route.decision_threshold
+            ),
+            None,
+        )
 
         # apply confidence threshold with default route
         confident = (
             answer and answer["confidence"] >= self._internal_config.minimum_confidence  # type: ignore
         )
-        if answer and (confident or not self.default_route):
+        # If the question route was answered then it takes precedence (in order)
+        if asked:
+            route_name = asked
+        elif answer and (confident or not self.default_route):
             route_name = answer["choice"]
         elif self.default_route:
             self.get_logger().info(f"Using default route: {self.default_route}")
