@@ -120,6 +120,9 @@ class TestTTSPlayback:
     def pyaudio(self):
         pytest.importorskip("soundfile")
         fake = MagicMock()
+        # A mock makes its parts when they are first asked for. The stream is
+        # made here, or a test and the playback thread could each make their own
+        fake.PyAudio.return_value.open.return_value.write.return_value = None
         with patch.dict(sys.modules, {"pyaudio": fake}):
             yield fake
 
