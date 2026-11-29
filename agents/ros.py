@@ -1220,31 +1220,35 @@ class Route(BaseAttrs):
 
     :param routes_to: The topic that the input to the SemanticRouter is routed to.
     :type routes_to: Topic
-    :param samples: A list of sample text strings associated with this route. Not needed for a route with a `question`.
-    :type samples: list[str]
+    :param description: A sentence that says what the route is for, such as "The person asks the robot to do something". A decision model or an LLM reads it in place of the samples when it chooses the route.
+    :type description: Optional[str]
     :param question: A yes/no question about the input that decides this route by itself, such as "Is the person telling the robot to stop?". It is asked along with the choice among the other routes, and on a yes the input goes only to this route. When the questions of several routes get a yes, the first of those routes in the router's list is taken. Only for a router that routes with a decision model.
     :type question: Optional[str]
     :param decision_threshold: The probability of a yes that the answer to `question` needs for the route to be taken. A value between 0.0 and 1.0. Defaults to 0.8.
     :type decision_threshold: float
+    :param samples: A list of sample text strings associated with this route. A router that routes with a vector DB needs them, since it matches the input against them.
+    :type samples: list[str]
 
     Example of usage:
     ```python
-    goto_route = Route(routes_to='goto', samples=['Go to the door', 'Go to the kitchen'])
+    task_route = Route(routes_to='task', description='The person asks the robot to do something')
     stop_route = Route(routes_to='stop', question='Is the person telling the robot to stop?')
+    goto_route = Route(routes_to='goto', samples=['Go to the door', 'Go to the kitchen'])
     ```
     """
 
     routes_to: Union[Topic, Action, List[Topic], List[Action]] = field(
         converter=_get_topic_or_action
     )  # Only topics would get deserialized here
-    samples: List[str] = field(default=Factory(list))
+    description: Optional[str] = field(default=None)
     question: Optional[str] = field(default=None)
     decision_threshold: float = field(
         default=0.8, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
     )
+    samples: List[str] = field(default=Factory(list))
 
     def __attrs_post_init__(self):
-        if not self.samples and not self.question:
+        if not (self.samples or self.description or self.question):
             raise ValueError(
-                "A Route needs samples, or a question for a decision model."
+                "A Route needs samples, a description, or a question for a decision model."
             )

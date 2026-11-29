@@ -36,6 +36,8 @@ class SemanticRouter(LLM):
 
     The mode is determined automatically based on the client provided (`db_client` vs `model_client`, and for a `model_client`, whether its model is an LLM or a decision model).
 
+    A route is described to an LLM or a decision model by its `description` when it has one, and by its samples otherwise. A vector database always matches against the samples.
+
     :param inputs:
         A list of input text topics that this component will subscribe to.
     :type inputs: list[Topic]
@@ -140,6 +142,7 @@ class SemanticRouter(LLM):
             routes,
             component_name,
             by_decision=bool(model_client and model_client.supports_decisions),
+            by_vectors=bool(db_client and not model_client),
         )
 
         # validate outputs, inputs will be validated in parent
@@ -267,10 +270,12 @@ class SemanticRouter(LLM):
         routes: List[Route],
         component_name: str,
         by_decision: bool,
+        by_vectors: bool,
     ) -> List[Topic]:
         """Configure routes
 
         :param by_decision: Whether a decision model routes
+        :param by_vectors: Whether a vector DB routes
         """
         route_topics = []
 
@@ -283,10 +288,13 @@ class SemanticRouter(LLM):
                     f"Duplicate route detected: '{route_name}'. Routes must have unique destination names."
                 )
 
-            # Only a decision model can answer a route's question
-            if not route.samples and not by_decision:
+            # NOTE: A vector DB needs samples, an LLM reads samples or description
+            # and only a decision model can answer a route's question
+            if not (
+                route.samples or (route.description and not by_vectors) or by_decision
+            ):
                 raise ValueError(
-                    f"Route '{route_name}' has a question and no samples. Give the router a decision model, or the route samples."
+                    f"Route '{route_name}' has nothing this router can route by. A vector DB needs samples, an LLM samples or a description, and only a decision model answers a question."
                 )
 
             # Determine the type of the route target (Topic/List[Topic] OR Action/List[Action])
@@ -317,6 +325,7 @@ class SemanticRouter(LLM):
                 new_route = Route(
                     routes_to=event_topic,
                     samples=route.samples,
+                    description=route.description,
                     question=route.question,
                     decision_threshold=route.decision_threshold,
                 )
@@ -498,13 +507,14 @@ class SemanticRouter(LLM):
             if self._current_payload:
                 self._publish_to_route(route_name, self._current_payload)
 
-        # Tool Description: Use samples from the Route object
+        # Tool Description: Use the description of the Route object, or its samples
         samples_str = ", ".join(f"'{s}'" for s in route.samples)
         description = {
             "type": "function",
             "function": {
                 "name": f"route_to_{route_name}",
-                "description": f"Route message to '{route_name}'. Use this for intents like: {samples_str}",
+                "description": f"Route message to '{route_name}'. "
+                + (route.description or f"Use this for intents like: {samples_str}"),
                 "parameters": {"type": "object", "properties": {}, "required": []},
             },
         }
@@ -515,16 +525,18 @@ class SemanticRouter(LLM):
 
     def _setup_decision_routes(self, routes: Dict[str, Route]):
         """(DECISION MODE) Make the routes the options of one choice question,
-        each described by its samples. A route with a question of its own is
-        not an option: its question is asked in the same request."""
+        each described by its description or its samples. A route with a
+        question of its own is not an option. Its question is asked in parallel"""
         self.get_logger().info("Initializing all routes in DECISION MODE")
         self._route_question: Dict[str, Dict] = {
             f"{name}?": {"type": "noul", "instructions": route.question}
             for name, route in routes.items()
             if route.question
         }
+        # Prefer description to samples, only use them when description not there
         criteria = {
-            name: "Use this for intents like: "
+            name: route.description
+            or "Use this for intents like: "
             + ", ".join(f"'{s}'" for s in route.samples)
             for name, route in routes.items()
             if not route.question

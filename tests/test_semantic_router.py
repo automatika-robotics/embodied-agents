@@ -319,6 +319,73 @@ class TestDecisionMode:
         assert "route" in sent["questions"]
 
 
+class TestDescribedRoutes:
+    """A route's description is what a decision model or an LLM reads in place
+    of its samples. A vector DB matches against the samples"""
+
+    TASK = "The person asks the robot to do something"
+
+    def _routes(self, routes, **samples):
+        """The sample routes and a `task` route with a description"""
+        task = Topic(name="task", msg_type="String")
+        return [*routes, Route(routes_to=task, description=self.TASK, **samples)]
+
+    def test_a_decision_model_reads_the_description(
+        self, rclpy_init, routes, decision_client
+    ):
+        described = self._routes(routes, samples=["switch the lamp on"])
+        router = decision_router(decision_client, described, name="described")
+
+        criteria = router._route_question["route"]["criteria"]
+
+        assert criteria["task"] == self.TASK
+        assert criteria["chat"].startswith("Use this for intents like: 'hello'")
+
+    def test_an_llm_reads_the_description(self, rclpy_init, routes):
+        client = MagicMock(spec=ModelClient)
+        type(client).supports_tool_calls = PropertyMock(return_value=True)
+        type(client).supports_decisions = PropertyMock(return_value=False)
+        type(client).inference_timeout = PropertyMock(return_value=30)
+        router = SemanticRouter(
+            inputs=[Topic(name="in", msg_type="String")],
+            routes=self._routes(routes),
+            model_client=client,
+            component_name="described_llm_router",
+        )
+        mock_component_internals(router)
+
+        router._setup_llm_routes(router.routes_dict)
+
+        tools = {
+            tool["function"]["name"]: tool["function"]["description"]
+            for tool in router._internal_config._tool_descriptions
+        }
+        assert tools["route_to_task"] == f"Route message to 'task'. {self.TASK}"
+        assert "Use this for intents like: 'hello'" in tools["route_to_chat"]
+
+    def test_a_vector_db_needs_samples(self, rclpy_init, routes, mock_db_client):
+        with pytest.raises(ValueError, match="A vector DB needs samples"):
+            SemanticRouter(
+                inputs=[Topic(name="in", msg_type="String")],
+                routes=self._routes(routes),
+                db_client=mock_db_client,
+                config=SemanticRouterConfig(router_name="test_router"),
+                component_name="vector_router_with_a_description",
+            )
+
+    def test_a_route_to_actions_keeps_its_description(
+        self, rclpy_init, routes, decision_client
+    ):
+        def fetch():
+            return True
+
+        route = Route(routes_to=Action(method=fetch), description=self.TASK)
+        router = decision_router(decision_client, [*routes, route], name="fetching")
+
+        internal = router.routes_dict["internal_router_event/fetching/fetch"]
+        assert internal.description == self.TASK
+
+
 class TestQuestionRoutes:
     """In decision mode a route can be decided by a yes/no question of its own,
     asked with the choice among the other routes"""
@@ -425,8 +492,8 @@ class TestQuestionRoutes:
 
         assert router.routes_dict["internal_router_event/halting/halt"].question
 
-    def test_a_route_needs_samples_or_a_question(self):
-        with pytest.raises(ValueError, match="samples, or a question"):
+    def test_a_route_needs_samples_a_description_or_a_question(self):
+        with pytest.raises(ValueError, match="samples, a description, or a question"):
             Route(routes_to=Topic(name="stop", msg_type="String"))
 
     def test_only_a_decision_model_can_route_by_a_question(
@@ -435,13 +502,23 @@ class TestQuestionRoutes:
         stop_route = Route(
             routes_to=Topic(name="stop", msg_type="String"), question=self.ASKED
         )
-        with pytest.raises(ValueError, match="Give the router a decision model"):
+        with pytest.raises(ValueError, match="only a decision model answers"):
             SemanticRouter(
                 inputs=[Topic(name="in", msg_type="String")],
                 routes=[*routes, stop_route],
                 db_client=mock_db_client,
                 config=SemanticRouterConfig(router_name="test_router"),
                 component_name="vector_router_with_a_question",
+            )
+        client = MagicMock(spec=ModelClient)
+        type(client).supports_tool_calls = PropertyMock(return_value=True)
+        type(client).supports_decisions = PropertyMock(return_value=False)
+        with pytest.raises(ValueError, match="only a decision model answers"):
+            SemanticRouter(
+                inputs=[Topic(name="in", msg_type="String")],
+                routes=[*routes, stop_route],
+                model_client=client,
+                component_name="llm_router_with_a_question",
             )
 
 
