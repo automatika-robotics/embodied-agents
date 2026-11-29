@@ -1465,6 +1465,29 @@ class TestLLMInterimGeneration:
         receive("of France?", turn_id=8)
         assert self._asked(mock_model_client)[-1] == "What is the capital of France?"
 
+    def test_an_interim_text_of_a_turn_that_ended_elsewhere_is_forgotten(
+        self, llm, receive, mock_model_client
+    ):
+        self._streams(mock_model_client, ["Hi", "."], ["Hello", "."], ["Anna", "."])
+        receive("Hello.", turn_id=6)
+        llm._voice_signal_callback(
+            VoiceSignal.convert(VoiceSignal.AGENT_STARTED, turn_id=6)
+        )
+        # the turn goes on and a router sends its whole text to another component
+        receive("My name is Ben.", done=False, turn_id=7)
+        receive("What is my name?", done=False, turn_id=8)
+        receive("What is my name?", turn_id=8)
+        assert self._asked(mock_model_client) == [
+            "Hello.",
+            "My name is Ben.",
+            "What is my name?",
+        ]
+        assert [turn.utterance for turn in llm.history.turns] == [
+            "Hello.",
+            "What is my name?",
+        ]
+        assert self._published(llm)[-2:] == [("Anna.", 8, False), ("", 8, True)]
+
     def test_a_reply_streamed_by_a_websocket_server_is_not_held(self, llm):
         llm.model_client = MagicMock(spec=RoboMLWSClient)
         type(llm.model_client).context_length = PropertyMock(return_value=None)

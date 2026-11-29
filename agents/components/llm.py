@@ -769,7 +769,7 @@ class LLM(ModelComponent):
             if close := getattr(stream, "close", None):
                 close()
 
-    def _execution_step(self, *args, **kwargs):
+    def _execution_step(self, *args, **kwargs):  # noqa: C901
         """_execution_step.
 
         :param args:
@@ -786,6 +786,13 @@ class LLM(ModelComponent):
         unheard = interrupted and self._spoken_turn not in (0, self._turn)
         with self._reply_lock:
             held = self._prepared
+            # A turn that did not end here should leave nothing behind
+            if held and held.turn < turn:
+                held.dropped = True
+                if self.history.turns and self.history.current.turn_id == held.turn:
+                    self.history.turns.pop()
+                self._prepared = held = None
+                unheard = False
             # the reply prepared for this text, if there is one
             prepared = held if held and (held.turn, held.text) == (turn, text) else None
             # Do not process incomplete streams
