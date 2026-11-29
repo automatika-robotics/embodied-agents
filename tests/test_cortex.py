@@ -679,6 +679,21 @@ class TestGatedSteps:
         assert [bool(r["failed"]) for r in results] == [False, True, False]
         assert comp._execute_action_step.call_count == 2
 
+    def test_a_task_cancelled_during_the_confirmation_does_not_run_the_step(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(
+            mock_model_client, "test_cortex_gated_cancelled", [("EXECUTE", None)]
+        )
+        # not cancelled when the step is reached, cancelled once it is confirmed
+        handle = _Handle(cancel_after=1)
+
+        results, aborted = comp._execute_plan([_step("nav-go")], handle, MagicMock())
+
+        assert aborted and results == []
+        comp._execute_action_step.assert_not_called()
+        handle.canceled.assert_called_once()
+
     def test_a_step_without_a_decision_is_not_run(self, rclpy_init, mock_model_client):
         comp = self._cortex(
             mock_model_client, "test_cortex_gated_unusable", [("UNUSABLE", None)]
@@ -1715,6 +1730,25 @@ class TestCompilingPlans:
         handle.canceled.assert_called_once()
         assert results[1]["result"].startswith("NOT RUN: the routine was aborted")
         assert comp.get_routines() == []
+
+    def test_a_cancelled_task_does_not_wait_for_the_next_check(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(mock_model_client, "test_cortex_compile_cancel_wait")
+        comp.config.monitoring_interval = 30
+        self._picture_taken(comp)
+        handle = _Handle(cancel_after=2)
+        started = time.monotonic()
+        plan = [
+            _step("vision-take_picture", topic_name="/cam"),
+            _step("wait", duration=30),
+        ]
+
+        _, aborted = comp._execute_plan(plan, handle, MagicMock())
+
+        assert aborted
+        assert time.monotonic() - started < 5
+        handle.canceled.assert_called_once()
 
     def test_a_run_that_cannot_be_built_runs_step_by_step(
         self, rclpy_init, mock_model_client

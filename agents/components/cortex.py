@@ -2661,7 +2661,10 @@ class Cortex(ModelComponent, Monitor):
             if state["step_message"]:
                 text += f": {state['step_message']}"
             self._send_feedback(goal_handle, feedback_msg, plan_step, text)
-            time.sleep(self.config.monitoring_interval)
+            # Wait for the next check, unless the task is cancelled
+            until = time.monotonic() + self.config.monitoring_interval
+            while time.monotonic() < until and not goal_handle.is_cancel_requested:
+                time.sleep(0.05)
 
     @staticmethod
     def _compiled_results(
@@ -2738,6 +2741,9 @@ class Cortex(ModelComponent, Monitor):
             decision, resolved_step = self._wait_for_active_clients(
                 goal_handle, feedback_msg, plan, executed_results, i, label
             )
+            # If a task is cancelled during the confirmation, dont run the step
+            if goal_handle.is_cancel_requested:
+                continue
             self.get_logger().info(f"[{label}] -> {decision}")
 
             if decision == "ABORT":
