@@ -165,6 +165,8 @@ class Cortex(ModelComponent, Monitor):
         "  abort_plan - abort the entire plan, when it cannot or should not go on\n"
         "  continue_executing - hold the next action while an action started "
         "earlier is still running and should finish first\n"
+        "  finish_plan - only once all the actions of the plan have been run: "
+        "end the task as done although an action is still running\n"
         "Do not respond with text."
     )
 
@@ -184,6 +186,11 @@ class Cortex(ModelComponent, Monitor):
             "CONTINUE",
             "Let the action already running continue executing, and hold the "
             "next action until it has finished.",
+        ),
+        "finish_plan": (
+            "DONE",
+            "End the task as done although an action is still running. The "
+            "actions still running are cancelled.",
         ),
     }
 
@@ -2275,8 +2282,8 @@ class Cortex(ModelComponent, Monitor):
             message += (
                 "\n\nAll the steps of the plan have been run. Call "
                 "continue_executing while the actions above should be waited for, "
-                "or abort_plan to abort the task. Otherwise reply that the plan "
-                "is done."
+                "abort_plan to abort the task, or finish_plan when the task is "
+                "done although they are still running."
             )
         return message
 
@@ -2286,11 +2293,14 @@ class Cortex(ModelComponent, Monitor):
         # do not offer execute/skip at the end of the plan
         if step_index >= len(plan):
             offered -= {"execute_step", "skip_step"}
-        # do not offer execute if a tool call with placeholder is required
-        elif self._has_placeholder(
-            self._parse_tool_args(plan[step_index]["function"].get("arguments", {}))
-        ):
-            offered.discard("execute_step")
+        else:
+            # the plan can only be finished at its end
+            offered.discard("finish_plan")
+            # do not offer execute if a tool call with placeholder is required
+            if self._has_placeholder(
+                self._parse_tool_args(plan[step_index]["function"].get("arguments", {}))
+            ):
+                offered.discard("execute_step")
         decisions = [
             {
                 "type": "function",
@@ -2314,14 +2324,14 @@ class Cortex(ModelComponent, Monitor):
         """Ask the LLM what happens with the next planned step.
 
         The LLM answers by calling one tool: a decision (execute_step,
-        skip_step, abort_plan, continue_executing), or an execution tool to run
-        in place of the planned step.
+        skip_step, abort_plan, continue_executing, and finish_plan at the end
+        of the plan), or an execution tool to run in place of the planned step.
 
         :param plan: Full list of planned tool_calls
         :param executed_results: Results of already-executed steps
         :param step_index: Index of the next step to confirm
         :returns: Tuple of (decision, resolved_step) where decision is
-            one of "EXECUTE", "SKIP", "ABORT", "CONTINUE", or "UNUSABLE" when
+            one of "EXECUTE", "SKIP", "ABORT", "CONTINUE", "DONE", or "UNUSABLE" when
             the call failed or made no tool call, and resolved_step is the
             tool_call to run in place of the planned step (or None to run the
             step as planned)
@@ -2369,8 +2379,18 @@ class Cortex(ModelComponent, Monitor):
 
         :returns: Tuple of (decision, resolved_step)
         """
+        # Check whether all the steps of the plan have been run
+        ended = step_index >= len(plan)
         decision, resolved_step = self._confirm_step(plan, executed_results, step_index)
-        while decision == "CONTINUE":
+        while (
+            # After the last step, keep waiting if an action is running and the
+            # model asks to keep waiting or its reply is unusable
+            decision in ("CONTINUE", "UNUSABLE")
+            and (self._active_action_clients or self._active_routines)
+            if ended
+            # For all other steps, wait while told to
+            else decision == "CONTINUE"
+        ):
             if goal_handle.is_cancel_requested:
                 return "ABORT", None
             self._send_feedback(
@@ -2379,7 +2399,10 @@ class Cortex(ModelComponent, Monitor):
                 step_index,
                 f"{label}: waiting for async actions to complete...",
             )
-            time.sleep(self.config.monitoring_interval)
+            # Wait for the next check, unless the task is cancelled meanwhile
+            until = time.monotonic() + self.config.monitoring_interval
+            while time.monotonic() < until and not goal_handle.is_cancel_requested:
+                time.sleep(0.05)
             decision, resolved_step = self._confirm_step(
                 plan, executed_results, step_index
             )

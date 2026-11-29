@@ -558,6 +558,7 @@ class TestCortexConfirmation:
             ("skip_step", "SKIP"),
             ("abort_plan", "ABORT"),
             ("continue_executing", "CONTINUE"),
+            ("finish_plan", "DONE"),
         ],
     )
     def test_a_decision_is_a_tool_call(
@@ -642,9 +643,99 @@ class TestCortexConfirmation:
 
         tools, message = self._offered(mock_model_client)
         assert decision == "CONTINUE"
-        assert tools[:2] == ["abort_plan", "continue_executing"]
+        assert tools[:3] == ["abort_plan", "continue_executing", "finish_plan"]
         assert "execute_step" not in tools and "skip_step" not in tools
         assert "All the steps of the plan have been run" in message
+        assert "finish_plan when the task is done" in message
+
+
+class TestWaitingAfterTheLastStep:
+    """After the last step of a plan, the actions it started without waiting
+    for them are waited for, and the LLM is asked at every check"""
+
+    def _cortex(self, mock_model_client, name, replies):
+        """A Cortex with one action still running, and the confirmation's
+        replies, each a decision and whether the action has ended by then"""
+        comp = _make_cortex([], mock_model_client, name)
+        mock_component_internals(comp)
+        comp.config.monitoring_interval = 0.01
+        comp._active_action_clients = {"send_goal_to_nav": MagicMock()}
+        replies = iter(replies)
+
+        def confirm(*_):
+            decision, ended = next(replies)
+            if ended:
+                comp._active_action_clients.clear()
+            return decision, None
+
+        comp._confirm_step = MagicMock(side_effect=confirm)
+        return comp
+
+    @staticmethod
+    def _wait(comp, handle=None, step_index=1):
+        plan = [_step("send_goal_to_nav", wait_to_finish=False)]
+        return comp._wait_for_active_clients(
+            handle or _Handle(), MagicMock(), plan, [], step_index, "Post"
+        )
+
+    def test_a_reply_that_is_no_decision_keeps_waiting(
+        self, rclpy_init, mock_model_client
+    ):
+        replies = [("UNUSABLE", False), ("UNUSABLE", False), ("UNUSABLE", True)]
+        comp = self._cortex(mock_model_client, "test_cortex_post_unusable", replies)
+
+        decision, _ = self._wait(comp)
+
+        assert decision != "ABORT"
+        assert comp._confirm_step.call_count == 3
+
+    def test_the_wait_ends_when_nothing_runs_any_more(
+        self, rclpy_init, mock_model_client
+    ):
+        """Also when the LLM goes on asking for it"""
+        replies = [("CONTINUE", False), ("CONTINUE", True), ("CONTINUE", True)]
+        comp = self._cortex(mock_model_client, "test_cortex_post_ended", replies)
+
+        self._wait(comp)
+
+        assert comp._confirm_step.call_count == 2
+
+    @pytest.mark.parametrize("decision", ["DONE", "ABORT"])
+    def test_finishing_or_aborting_the_plan_ends_the_wait(
+        self, rclpy_init, mock_model_client, decision
+    ):
+        comp = self._cortex(
+            mock_model_client,
+            f"test_cortex_post_{decision.lower()}",
+            [(decision, False)],
+        )
+
+        assert self._wait(comp) == (decision, None)
+        assert comp._confirm_step.call_count == 1
+
+    def test_before_a_step_a_reply_that_is_no_decision_does_not_wait(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(
+            mock_model_client, "test_cortex_step_unusable", [("UNUSABLE", False)]
+        )
+
+        assert self._wait(comp, step_index=0) == ("UNUSABLE", None)
+        assert comp._confirm_step.call_count == 1
+
+    def test_a_cancelled_task_does_not_wait_for_the_next_check(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(
+            mock_model_client, "test_cortex_post_cancel", [("CONTINUE", False)] * 5
+        )
+        comp.config.monitoring_interval = 30
+        started = time.monotonic()
+
+        decision, _ = self._wait(comp, _Handle(cancel_after=2))
+
+        assert decision == "ABORT"
+        assert time.monotonic() - started < 5
 
 
 class TestGatedSteps:
