@@ -650,9 +650,35 @@ class TestSTTStartOfSpeech:
 
         assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
 
-    def test_the_end_of_speech_is_not_signalled(self, stt):
-        stt.speech_buffer = deque(maxlen=10)
+    def test_the_end_of_a_turn_is_signalled_with_its_turn(self, stt):
+        stt.speech_buffer = deque([b"speech"], maxlen=10)
+        stt.utterances = queue.Queue()
+        stt.paused_speech = None
+        stt._SpeechToText__process_vad_output(VADStatus.START)
         stt._SpeechToText__process_vad_output(VADStatus.ONGOING)
+        stt._SpeechToText__process_vad_output(VADStatus.END)
+
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
+        ]
+
+    def test_a_pause_in_a_turn_does_not_end_it(self, stt):
+        stt.speech_buffer = deque([b"speech"], maxlen=10)
+        stt.utterances = queue.Queue()
+        stt.turn_detector = None
+        stt._SpeechToText__process_vad_output(VADStatus.START)
+        stt._SpeechToText__process_vad_output(VADStatus.PAUSE)
+        stt._SpeechToText__process_vad_output(VADStatus.RESUME)
+
+        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+
+    def test_speech_without_the_wake_phrase_is_not_a_turn(self, stt):
+        stt.config.enable_wakeword = True
+        stt.wake_word = MagicMock()
+        stt.wake_word_triggered = False
+        stt.speech_buffer = deque(maxlen=10)
+        stt._SpeechToText__process_vad_output(VADStatus.START)
         stt._SpeechToText__process_vad_output(VADStatus.END)
 
         assert self._signals_sent(stt) == []
@@ -665,6 +691,7 @@ class TestSTTStartOfSpeech:
         stt._SpeechToText__process_vad_output(VADStatus.START)
 
         assert self._signals_sent(stt) == [
+            (VoiceSignal.TURN_ENDED, 7),
             (VoiceSignal.USER_STARTED, 8),
             (VoiceSignal.INTERRUPTED, 8),
         ]
@@ -846,6 +873,7 @@ class TestSTTSpeechOverAReply:
 
         assert self._signals_sent(stt) == [
             (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
             (VoiceSignal.TURN_CANCELLED, 8),
         ]
         stt.publishers_dict["out"].publish.assert_not_called()
@@ -859,6 +887,7 @@ class TestSTTSpeechOverAReply:
 
         assert self._signals_sent(stt) == [
             (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
             (VoiceSignal.TURN_CANCELLED, 8),
         ]
         stt.publishers_dict["out"].publish.assert_not_called()
@@ -901,6 +930,7 @@ class TestSTTSpeechOverAReply:
 
         assert self._signals_sent(stt) == [
             (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
             (VoiceSignal.TURN_CANCELLED, 8),
         ]
         stt.publishers_dict["out"].publish.assert_not_called()
@@ -926,6 +956,7 @@ class TestSTTSpeechOverAReply:
 
         assert self._signals_sent(stt) == [
             (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
             (VoiceSignal.INTERRUPTED, 8),
         ]
         stt.publishers_dict["out"].publish.assert_called_once_with(
@@ -957,7 +988,10 @@ class TestSTTSpeechOverAReply:
         self._hear(stt, VADStatus.END, speech_ms=400)
         self._transcribe(stt, mock_model_client, "Yeah.")
 
-        assert self._signals_sent(stt) == [(VoiceSignal.USER_STARTED, 8)]
+        assert self._signals_sent(stt) == [
+            (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
+        ]
         stt.publishers_dict["out"].publish.assert_called_once()
 
     def test_long_speech_interrupts_without_waiting_for_its_words(
@@ -974,7 +1008,7 @@ class TestSTTSpeechOverAReply:
         # and is not judged again, by its length or by its words
         self._hear(stt, VADStatus.END, speech_ms=2000)
         self._transcribe(stt, mock_model_client, "Yeah.")
-        assert self._signals_sent(stt) == interrupted
+        assert self._signals_sent(stt) == [*interrupted, (VoiceSignal.TURN_ENDED, 8)]
         stt.publishers_dict["out"].publish.assert_called_once()
 
     @pytest.fixture
@@ -1060,6 +1094,7 @@ class TestSTTSpeechOverAReply:
         assert self._signals_sent(gating) == [
             (VoiceSignal.USER_STARTED, 8),
             (VoiceSignal.TURN_CANCELLED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
             (VoiceSignal.INTERRUPTED, 8),
         ]
         gating.publishers_dict["out"].publish.assert_called_once()
@@ -1082,6 +1117,7 @@ class TestSTTSpeechOverAReply:
         self._transcribe(awaited, mock_model_client, "Stop.")
         assert self._signals_sent(awaited) == [
             (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
             (VoiceSignal.TURN_CANCELLED, 8),
         ]
         awaited.publishers_dict["out"].publish.assert_not_called()
@@ -1096,6 +1132,7 @@ class TestSTTSpeechOverAReply:
 
         assert self._signals_sent(awaited) == [
             (VoiceSignal.USER_STARTED, 8),
+            (VoiceSignal.TURN_ENDED, 8),
             (VoiceSignal.INTERRUPTED, 8),
         ]
         awaited.publishers_dict["out"].publish.assert_called_once_with(
@@ -1184,8 +1221,9 @@ class TestSTTSpeechOverAReply:
         self._hear(gating, VADStatus.END, speech_ms=400)
         self._transcribe(gating, mock_model_client, "Is it on?")
 
-        assert self._signals_sent(gating)[2:] == [
+        assert self._signals_sent(gating)[3:] == [
             (VoiceSignal.USER_STARTED, 9),
+            (VoiceSignal.TURN_ENDED, 9),
             (VoiceSignal.TURN_CANCELLED, 9),
         ]
 
@@ -1867,7 +1905,6 @@ class TestVoiceSignalMessage:
         message = VoiceSignal.get_ros_type()
         kinds = [
             "USER_STARTED",
-            "USER_STOPPED",
             "TURN_ENDED",
             "TURN_CANCELLED",
             "INTERRUPTED",

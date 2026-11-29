@@ -346,7 +346,6 @@ class VoiceSignal(SupportedType):
     _ros_type = ROSVoiceSignal
 
     USER_STARTED: int = ROSVoiceSignal.USER_STARTED
-    USER_STOPPED: int = ROSVoiceSignal.USER_STOPPED
     TURN_ENDED: int = ROSVoiceSignal.TURN_ENDED
     TURN_CANCELLED: int = ROSVoiceSignal.TURN_CANCELLED
     INTERRUPTED: int = ROSVoiceSignal.INTERRUPTED

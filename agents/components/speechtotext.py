@@ -35,7 +35,7 @@ from .model_component import ModelComponent
 
 class SpeechToText(ModelComponent):
     """
-    This component takes in audio input and outputs a text representation of the audio using Speech-to-Text models (e.g. Whisper). With VAD enabled, the start of the user's speech is published as a `VoiceSignal` message on the `voice_signals` topic.
+    This component takes in audio input and outputs a text representation of the audio using Speech-to-Text models (e.g. Whisper). With VAD enabled, the start and the end of each turn of the user are published as `VoiceSignal` messages on the `voice_signals` topic.
 
     :param inputs: The input topics for the STT.
         This should be a list of Topic objects, limited to Audio type.
@@ -430,6 +430,9 @@ class SpeechToText(ModelComponent):
                     self.get_ros_time(),
                 ))
                 self.paused_speech = None
+                # The turn is over
+                if self._signals:
+                    self._signals.publish(VoiceSignal.TURN_ENDED, self._turn)
 
     def _detect_turn_end(self, speech: deque) -> None:
         """Ask the turn model whether the user's turn is over at this pause"""
