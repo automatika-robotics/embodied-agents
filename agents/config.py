@@ -1548,7 +1548,7 @@ class SemanticRouterConfig(ModelComponentConfig):
     :type maximum_distance: float
     :param minimum_confidence: The confidence the decision model's choice needs for routing. A value between 0.0 and 1.0. Below it, the input goes to the default route, if one is set. Defaults to 0.3. This parameter is only effective in decision mode (when the router is given a model client with a decision model).
     :type minimum_confidence: float
-    :param interim_routing: Whether a text marked as not done, such as the transcript `SpeechToText` sends at a pause with `interim_transcripts`, is routed as well. It is sent on marked as not done, to `StreamingString` topics only, so that an LLM with `interim_generation` behind the router can prepare its reply. The text that ends the turn follows it without being routed again when the words are the same. Each interim text is one more call to the router's model, which suits a decision model or a vector DB better than an LLM. Defaults to False.
+    :param interim_routing: Whether a text marked as not done, such as the transcript `SpeechToText` sends at a pause with `interim_transcripts`, is routed as well. It is sent on marked as not done, to `StreamingString` topics only, so that an LLM with `interim_generation` behind the router can prepare its reply. The text that ends the turn follows it without being routed again when the words are the same. Each interim text is one more call to the router's model. Defaults to False. This parameter is only effective in vector and decision mode: a router that routes with an LLM takes an `LLMConfig` and does not route interim texts.
     :type interim_routing: bool
 
     Example of usage:

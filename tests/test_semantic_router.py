@@ -398,3 +398,22 @@ class TestInterimRouting:
         self._hear(router, "Head over to", stream=True, done=False)
 
         decision_client.inference.assert_not_called()
+
+    def test_an_llm_does_not_route_an_interim_text(self, rclpy_init, routes):
+        """The setting is not one of an LLM's config"""
+        client = MagicMock(spec=ModelClient)
+        type(client).supports_tool_calls = PropertyMock(return_value=True)
+        type(client).supports_decisions = PropertyMock(return_value=False)
+        type(client).inference_timeout = PropertyMock(return_value=30)
+        router = SemanticRouter(
+            inputs=[Topic(name="in", msg_type="StreamingString")],
+            routes=routes,
+            model_client=client,
+            component_name="llm_interim_router",
+        )
+        router.heard = Topic(name="in", msg_type="StreamingString")
+        router.trig_callbacks = {"in": router.heard.msg_type.callback(router.heard)}
+
+        self._hear(router, "Hello there", done=False)
+
+        client.inference.assert_not_called()

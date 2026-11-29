@@ -616,7 +616,9 @@ class SemanticRouter(LLM):
         msg = kwargs.get("msg")
         done = getattr(msg, "done", True)
         if not done and (
-            getattr(msg, "stream", False) or not self._internal_config.interim_routing  # type: ignore
+            getattr(msg, "stream", False)
+            # interim routing is not applicable to llm routers
+            or not getattr(self._internal_config, "interim_routing", False)
         ):
             return
         self._done = done
