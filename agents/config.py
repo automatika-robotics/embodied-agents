@@ -275,6 +275,9 @@ class CortexConfig(LLMConfig):
         holding credentials, what the machine can reach, what is installed etc.
         Only used when ``enable_scratch_functions`` is on.
     :type scratch_notes: str
+    :param instructions: Any instructions to the planner on top of its own
+        prompt, in plain words. Added to the planning prompt. Default is empty.
+    :type instructions: str
     :param temperature: Temperature used for the planning LLM call.
         Default is 0.8 and must be greater than 0.0.
     :type temperature: float
@@ -322,6 +325,7 @@ class CortexConfig(LLMConfig):
     max_new_tokens: int = field(default=1000, validator=base_validators.gt(0))
     enable_scratch_functions: bool = field(default=False)
     scratch_notes: str = field(default="")
+    instructions: str = field(default="")
 
     def _get_inference_params(self) -> Dict:
         """get_inference_params.

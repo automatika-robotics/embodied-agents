@@ -246,7 +246,8 @@ class Cortex(ModelComponent, Monitor):
 
         # Planning-prompt addenda. The effective planning prompt is always
         # _PLANNING_PROMPT + _robot_description + _sensors_description
-        # + _memory_addendum + _events_addendum + _CLOSING_PROMPT
+        # + _memory_addendum + _events_addendum + the recipe's instructions
+        # + _CLOSING_PROMPT
         self._robot_description = ""  # set by set_robot_description()
         self._sensors_description = ""  # set by set_sensor_descriptions()
         self._memory_addendum = ""  # set by _augment_planning_prompt_for_memory()
@@ -1829,7 +1830,7 @@ class Cortex(ModelComponent, Monitor):
     def _compose_planning_prompt(self) -> None:
         """Rebuild the effective planning prompt from the base prompt plus
         every active addendum (robot identity, attached sensors, memory
-        guidance), ended by how a task is closed.
+        guidance) and the recipe's instructions, ended by how a task is closed.
 
         Single source of truth and Idempotent.
         """
@@ -1839,6 +1840,7 @@ class Cortex(ModelComponent, Monitor):
             + self._sensors_description
             + self._memory_addendum
             + self._events_addendum
+            + (f"\n\n{self.config.instructions}" if self.config.instructions else "")
             + self._CLOSING_PROMPT
         )
         self.config._system_prompt = self._effective_planning_prompt

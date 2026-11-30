@@ -1322,6 +1322,26 @@ class TestCortexRobotDescription:
         # how a task is closed stays the end of the prompt
         assert prompt.endswith(comp._CLOSING_PROMPT)
 
+    def test_the_recipes_instructions_are_added_to_the_prompt(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = Cortex(
+            outputs=[Topic(name="out", msg_type="String")],
+            actions=[],
+            model_client=mock_model_client,
+            config=CortexConfig(instructions="The tasks are spoken by a person."),
+            component_name="test_cortex_instructions",
+        )
+        mock_component_internals(comp)
+
+        comp._compose_planning_prompt()
+
+        assert comp._effective_planning_prompt == (
+            comp._PLANNING_PROMPT
+            + "\n\nThe tasks are spoken by a person."
+            + comp._CLOSING_PROMPT
+        )
+
 
 class TestStandingInForTheMonitor:
     """The Launcher builds the registry of what the stack can be asked to do
