@@ -803,7 +803,7 @@ class Cortex(ModelComponent, Monitor):
         """
         for entry in self._action_registry.list():
             # Skip monitors own methods
-            if entry.owner in (self.node_name, MONITOR_OWNER):  # skip monitor owned
+            if entry.owner in (self.node_name, MONITOR_OWNER):
                 continue
             if entry.fallback:  # skip fallbacks
                 continue
