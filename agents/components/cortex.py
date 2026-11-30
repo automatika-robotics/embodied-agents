@@ -3118,7 +3118,14 @@ class Cortex(ModelComponent, Monitor):
                     # We already executed some steps — LLM signalled done
                     voluntarily_stopped = True
                     # Its closing text tells how the task went
-                    if self._planning_output:
+                    last = all_executed_results[-1]
+                    # skipped when the last step already said something
+                    said = last["action"].endswith("-say") and not last[
+                        "result"
+                    ].startswith(("Error", "NOT RUN", "SKIPPED"))
+                    if self._planning_output and not (
+                        said and self.config.skip_output_after_speaking_action
+                    ):
                         self._publish(result={"output": self._planning_output})
                     break
                 # First iteration, no plan at all

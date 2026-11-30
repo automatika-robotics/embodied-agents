@@ -431,18 +431,16 @@ class TestCortexPlanning:
         mock_model_client.inference.assert_called_once()  # the first task only
         assert [m["role"] for m in comp._session.request()] == ["system"]
 
-    def _task_with_a_step(self, comp, mock_model_client, closing):
+    def _task_with_a_step(self, comp, mock_model_client, closing, results=None):
         """Run a task of one step, after which the planner writes `closing`"""
         mock_model_client.inference.side_effect = [
             mock_model_client.inference.return_value,
             closing,
         ]
-        comp._execute_plan = MagicMock(
-            return_value=(
-                [{"step": 0, "action": "set_led", "result": "LED set to green"}],
-                False,
-            )
-        )
+        results = results or [
+            {"step": 0, "action": "set_led", "result": "LED set to green"}
+        ]
+        comp._execute_plan = MagicMock(return_value=(results, False))
         comp._publish = MagicMock()
         handle = MagicMock(is_active=True)
         handle.request.task = "light up"
@@ -481,6 +479,44 @@ class TestCortexPlanning:
             "tool_call_id": "done_0",
             "content": "LED set to green",
         }
+
+    def test_the_closing_text_after_a_say_can_be_skipped(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_skip_after_say", 3)
+        said = [{"step": 0, "action": "voice-say", "result": "Text sent to speech"}]
+        closing = {"output": "I said good morning."}
+
+        self._task_with_a_step(comp, mock_model_client, closing, said)
+        comp._publish.assert_called_once_with(result={"output": closing["output"]})
+
+        comp.config.skip_output_after_speaking_action = True
+        self._task_with_a_step(comp, mock_model_client, closing, said)
+        comp._publish.assert_not_called()
+        # it is remembered all the same
+        assert comp._session.request()[-1]["content"] == closing["output"]
+
+    def test_a_say_that_did_not_run_does_not_hold_the_closing_text_back(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_closing_no_say", 3)
+        comp.config.skip_output_after_speaking_action = True
+        results = [
+            {"step": 0, "action": "set_led", "result": "Error: no LED", "failed": True},
+            {
+                "step": 1,
+                "action": "voice-say",
+                "result": "NOT RUN: an earlier step failed",
+            },
+        ]
+
+        self._task_with_a_step(
+            comp, mock_model_client, {"output": "The light did not respond."}, results
+        )
+
+        comp._publish.assert_called_once_with(
+            result={"output": "The light did not respond."}
+        )
 
     def test_the_closing_text_of_an_earlier_task_is_not_used_again(
         self, rclpy_init, mock_model_client

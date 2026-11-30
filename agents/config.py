@@ -278,6 +278,11 @@ class CortexConfig(LLMConfig):
     :param instructions: Any instructions to the planner on top of its own
         prompt, in plain words. Added to the planning prompt. Default is empty.
     :type instructions: str
+    :param skip_output_after_speaking_action: Do not publish the closing sentence
+        of a task whose last step was a ``say`` action. For a recipe where the
+        output topic is spoken by the same speaker, so that nothing is said twice
+        Default is False.
+    :type skip_output_after_speaking_action: bool
     :param temperature: Temperature used for the planning LLM call.
         Default is 0.8 and must be greater than 0.0.
     :type temperature: float
@@ -326,6 +331,7 @@ class CortexConfig(LLMConfig):
     enable_scratch_functions: bool = field(default=False)
     scratch_notes: str = field(default="")
     instructions: str = field(default="")
+    skip_output_after_speaking_action: bool = field(default=False)
 
     def _get_inference_params(self) -> Dict:
         """get_inference_params.
