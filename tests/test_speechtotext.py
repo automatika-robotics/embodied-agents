@@ -1337,6 +1337,96 @@ class TestSTTDeactivation:
         assert stt._signals is None
 
 
+class TestSTTStream:
+    """Audio that comes as a stream on the input topic, such as from the web UI"""
+
+    @staticmethod
+    def _listener(mock_model_client, name, **config):
+        audio = Topic(name="audio", msg_type="Audio")
+        comp = SpeechToText(
+            inputs=[audio],
+            outputs=[Topic(name="text", msg_type="String")],
+            model_client=mock_model_client,
+            config=SpeechToTextConfig(enable_vad=True, **config),
+            trigger=audio,
+            component_name=name,
+        )
+        mock_component_internals(comp)
+        comp._signals = MagicMock()
+        comp._hear_block = MagicMock()
+        return comp
+
+    @pytest.fixture
+    def stt(self, rclpy_init, mock_model_client):
+        return self._listener(
+            mock_model_client, "test_stt_stream", listen_on_device=False
+        )
+
+    @staticmethod
+    def _hear(stt, data, **fields):
+        fields = {"sample_rate": 16000, "stream": True, "done": False, **fields}
+        stt._execution_step(
+            topic=Topic(name="audio", msg_type="Audio"),
+            msg=Audio.convert(data, **fields),
+        )
+
+    @staticmethod
+    def _blocks(stt):
+        return [call.args[0] for call in stt._hear_block.call_args_list]
+
+    def test_a_stream_is_cut_into_the_blocks_of_the_device(self, stt):
+        size = 2 * stt.config._block_size
+        sound = np.arange(1100, dtype=np.int16).tobytes()
+
+        self._hear(stt, sound[:1400])
+        assert self._blocks(stt) == [sound[:size]]
+        self._hear(stt, sound[1400:])
+        assert self._blocks(stt) == [sound[:size], sound[size : 2 * size]]
+        # the rest waits for the next piece
+        assert stt._frames == sound[2 * size :]
+
+    def test_the_end_of_a_stream_drops_what_is_left(self, stt):
+        self._hear(stt, bytes(200), done=True)
+
+        stt._hear_block.assert_not_called()
+        assert stt._frames == b""
+
+    def test_a_stream_is_not_heard_before_the_listener_is_up(self, stt):
+        stt._signals = None
+        self._hear(stt, bytes(2 * stt.config._block_size))
+
+        stt._hear_block.assert_not_called()
+
+    def test_a_stream_of_another_rate_is_not_heard(self, stt):
+        self._hear(stt, bytes(2 * stt.config._block_size), sample_rate=48000)
+
+        stt._hear_block.assert_not_called()
+
+    def test_a_stream_is_not_heard_while_listening_on_the_device(
+        self, rclpy_init, mock_model_client
+    ):
+        stt = self._listener(mock_model_client, "test_stt_stream_device")
+        self._hear(stt, bytes(2 * stt.config._block_size))
+
+        stt._hear_block.assert_not_called()
+
+    def test_no_device_is_opened_for_a_stream(self, stt):
+        stt.event = threading.Event()
+        stt.queue = queue.Queue()
+        pyaudio = MagicMock()
+        with patch.dict(sys.modules, {"pyaudio": pyaudio}):
+            listening = threading.Thread(target=stt._process_audio, daemon=True)
+            listening.start()
+            time.sleep(0.1)
+            assert listening.is_alive()
+            stt.event.set()
+            stt.queue.put(None)
+            listening.join(timeout=2)
+
+        assert not listening.is_alive()
+        pyaudio.PyAudio.assert_not_called()
+
+
 class TestVADIterator:
     """Start and end of speech from the probabilities the model gives."""
 

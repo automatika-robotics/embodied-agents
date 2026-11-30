@@ -122,6 +122,7 @@ class SpeechToText(ModelComponent):
         self._undecided = 0  # turn started over a reply and not yet judged
         self._before_reply = False  # whether it started before the reply was spoken
         self._speech_start = 0  # sample at which the speech being heard started
+        self._frames = b""  # audio of a stream that is not yet a whole block
         # the last voice check of speech over a reply (turn, second check)
         self._voice_checked = (0, False)
         self.speaker_recognizer = None  # loaded at activation, if enabled
@@ -148,6 +149,7 @@ class SpeechToText(ModelComponent):
         """Custom activation"""
         # Start turn ids  from the clock, so they do not repeat after a restart
         self._turn = int(time.time())
+        self._frames = b""
 
         # Activate component
         super().custom_on_activate()
@@ -315,6 +317,15 @@ class SpeechToText(ModelComponent):
             raise ModuleNotFoundError(
                 "enable_vad configuration for SpeechToText component requires pyaudio module to be installed. Please install it with `pip install pyaudio`"
             ) from e
+        self._hear_block(indata)
+        return indata, pyaudio.paContinue
+
+    def _hear_block(self, indata: bytes) -> None:
+        """Take a block of audio into the listening pipeline, from the device or
+        from a stream on the input topic
+
+        :param indata: A block of `_block_size` 16-bit samples
+        """
         np_frames = np.frombuffer(indata, dtype=np.int16).astype(np.float32)
         vad_output = self.vad_iterator(np_frames)
 
@@ -353,42 +364,44 @@ class SpeechToText(ModelComponent):
         if vad_output:
             self.queue.put_nowait(vad_output)
 
-        return indata, pyaudio.paContinue
-
     def _process_audio(self) -> None:
-        """Creates a stream to process audio from device"""
+        """Process the audio heard on the device, or as a stream on the input topic"""
 
         # clear event and queue
         self.queue.queue.clear()
         self.event.clear()
 
-        try:
-            import pyaudio
-        except ModuleNotFoundError as e:
-            raise ModuleNotFoundError(
-                "enable_vad configuration for SpeechToText component requires pyaudio module to be installed. Please install it with `pip install pyaudio`"
-            ) from e
-        # Create an interface to PortAudio
-        audio_interface = pyaudio.PyAudio()
+        stream = audio_interface = None
+        # Open the microphone, unless the audio comes on the input topic
+        if self.config.listen_on_device:
+            try:
+                import pyaudio
+            except ModuleNotFoundError as e:
+                raise ModuleNotFoundError(
+                    "enable_vad configuration for SpeechToText component requires pyaudio module to be installed. Please install it with `pip install pyaudio`"
+                ) from e
+            # Create an interface to PortAudio
+            audio_interface = pyaudio.PyAudio()
 
-        stream = audio_interface.open(
-            format=pyaudio.paInt16,
-            channels=1,
-            rate=self.config._sample_rate,
-            frames_per_buffer=self.config._block_size,
-            input=True,
-            start=True,
-            input_device_index=self.config.device_audio,
-            stream_callback=self.__stream_callback,  # type: ignore
-        )
+            stream = audio_interface.open(
+                format=pyaudio.paInt16,
+                channels=1,
+                rate=self.config._sample_rate,
+                frames_per_buffer=self.config._block_size,
+                input=True,
+                start=True,
+                input_device_index=self.config.device_audio,
+                stream_callback=self.__stream_callback,  # type: ignore
+            )
 
         while True:
             vad_output = self.queue.get()
             self.__process_vad_output(vad_output)
             if self.event.is_set():
-                stream.stop_stream()
-                stream.close()
-                audio_interface.terminate()
+                if stream and audio_interface:
+                    stream.stop_stream()
+                    stream.close()
+                    audio_interface.terminate()
                 break
         self.event.wait()
 
@@ -696,6 +709,38 @@ class SpeechToText(ModelComponent):
         :param args:
         :param kwargs:
         """
+        # Handle streaming audio topics (similar to stream from device)
+        msg = kwargs.get("msg")
+        if msg is not None and msg.stream:
+            if not self.config.enable_vad or self.config.listen_on_device:
+                self.log_once(
+                    "stream_not_heard",
+                    "A stream on the input topic is only heard with `enable_vad` "
+                    "set to True and `listen_on_device` set to False",
+                )
+                return
+            # Drop audio that arrives while stt is not active
+            if not self._signals:
+                return
+            if (msg.sample_rate, msg.channels) != (self.config._sample_rate, 1):
+                self.log_once(
+                    "stream_format",
+                    f"A stream of {msg.sample_rate} Hz with {msg.channels} channels "
+                    f"is not heard, it has to be {self.config._sample_rate} Hz mono",
+                    level="error",
+                )
+                return
+            # Cut the stream into blocks (as coming from device)
+            frames = self._frames + msg.data.tobytes()
+            size = 2 * self.config._block_size
+            while len(frames) >= size:
+                self._hear_block(frames[:size])
+                frames = frames[size:]
+            # the rest waits for the next piece, unless the stream ends here
+            self._frames = b"" if msg.done else frames
+            return
+
+        # Handle non streaming audio from topics
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             self.get_logger().debug(f"Received trigger on topic {trigger.name}")
             # Increase turn id as audio from a topic is a turn of its own

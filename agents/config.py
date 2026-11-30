@@ -1097,6 +1097,13 @@ class SpeechToTextConfig(ModelComponentConfig):
                        Defaults to False.
     :type enable_vad: bool
 
+    :param listen_on_device: Whether to listen on the microphone of the device. When
+                             False no device is opened, and the audio is taken as a
+                             stream from the input topic, such as from the web UI.
+                             Only used if `enable_vad` is True.
+                             Defaults to True.
+    :type listen_on_device: bool
+
     :param device_audio: Audio input device ID. Only used if `enable_vad` is True.
                          Defaults to None.
     :type device_audio: Optional[int]
@@ -1338,6 +1345,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     max_new_tokens: Optional[int] = field(default=None)
     enable_vad: bool = field(default=False)
     enable_wakeword: bool = field(default=False)
+    listen_on_device: bool = field(default=True)
     device_audio: Optional[int] = field(default=None)
     vad_threshold: float = field(
         default=0.5, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
