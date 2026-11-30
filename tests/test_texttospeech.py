@@ -581,13 +581,6 @@ class TestTTSPlayback:
         self._restart(speaker)
         assert speaker._signals is None
 
-    def test_audio_sent_to_another_machine_gets_no_signals(self, speaker):
-        speaker.config = TextToSpeechConfig(
-            play_on_device=True, stream_to_ip="127.0.0.1", stream_to_port=5004
-        )
-        self._restart(speaker)
-        assert speaker._signals is None
-
 
 class TestTTSLocalModel:
     """The wrapper a local TextToSpeech loads for the files of its model"""

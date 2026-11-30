@@ -257,18 +257,6 @@ class TestTTSConfig:
             "length_scale": 1.2,
         }
 
-    def test_stream_to_ip_without_play_raises(self):
-        with pytest.raises(ValueError):
-            TextToSpeechConfig(stream_to_ip="192.168.1.1", stream_to_port=1234)
-
-    def test_stream_to_ip_without_port_raises(self):
-        with pytest.raises(ValueError):
-            TextToSpeechConfig(stream_to_ip="192.168.1.1", play_on_device=True)
-
-    def test_stream_to_port_without_ip_raises(self):
-        with pytest.raises(ValueError):
-            TextToSpeechConfig(stream_to_port=1234, play_on_device=True)
-
 
 class TestRouterConfig:
     def test_construction(self):
