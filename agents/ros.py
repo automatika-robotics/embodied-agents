@@ -1,5 +1,7 @@
 """The following classes provide wrappers for data being transmitted via ROS topics. These classes form the inputs and outputs of [Components](agents.components.md)."""
 
+import base64
+from array import array
 from enum import Enum
 from typing import Callable, Union, Any, Dict, List, Optional, Tuple
 import numpy as np
@@ -15,7 +17,6 @@ from shape_msgs.msg import SolidPrimitive
 # FROM SUGARCOAT
 from ros_sugar.supported_types import (
     SupportedType,
-    Audio,
     Bool,
     CameraInfo,
     Image,
@@ -94,6 +95,7 @@ from automatika_embodied_agents.msg import (
     Detections3D as ROSDetections3D,
 )
 from automatika_embodied_agents.msg import (
+    Audio as ROSAudio,
     Decision as ROSDecision,
     StreamingString as ROSStreamingString,
     Video as ROSVideo,
@@ -104,6 +106,7 @@ from automatika_embodied_agents.msg import (
 )
 from automatika_embodied_agents.action import MoveManipulator, VisionLanguageAction
 from .callbacks import (
+    AudioCallback,
     DecisionCallback,
     DetectionsCallback,
     TrackingsCallback,
@@ -284,6 +287,57 @@ def component_action(
 # =========================================================================
 # Additional Datatypes (Augment Sugarcoat datatypes)
 # =========================================================================
+
+
+class Audio(SupportedType):
+    """
+    Wraps the `automatika_embodied_agents.msg.Audio` message type.
+
+    This type represents sound, whole or as a piece of a stream. A whole sound is a
+    sound file with its own header, such as a WAV file. A piece of a stream is raw
+    16-bit samples with their rate, and in a spoken conversation it carries the
+    user's turn it belongs to.
+    It replaces the `Audio` type of sugarcoat for the components of this package.
+
+    **ROS2 Message Type**: `automatika_embodied_agents/msg/Audio`
+    """
+
+    callback = AudioCallback
+    _ros_type = ROSAudio
+
+    @classmethod
+    def convert(
+        cls,
+        output: Union[str, bytes],
+        sample_rate: int = 0,
+        channels: int = 1,
+        stream: bool = False,
+        done: bool = True,
+        stamp: Optional[Any] = None,
+        turn_id: int = 0,
+        **_,
+    ) -> ROSAudio:
+        """
+        Takes sound as bytes, or as a base64 encoded string, and returns an audio
+        custom msg
+
+        :param sample_rate: The rate of raw samples, 0 for a sound file
+        :param channels: The channels of raw samples
+        :param turn_id: The user's turn the sound belongs to, 0 when there is none
+        :return: ROSAudio
+        """
+        if isinstance(output, str):
+            output = base64.b64decode(output)
+        msg = ROSAudio()
+        if stamp is not None:
+            msg.header.stamp = stamp
+        msg.data = array("B", output)
+        msg.sample_rate = sample_rate
+        msg.channels = channels
+        msg.stream = stream
+        msg.done = done
+        msg.turn_id = turn_id
+        return msg
 
 
 class StreamingString(SupportedType):
@@ -991,6 +1045,7 @@ class JointState(SupportedType):
 
 
 agent_types = [
+    Audio,
     StreamingString,
     VoiceSignal,
     Decision,

@@ -14,7 +14,7 @@ from builtin_interfaces.msg import Time
 from unittest.mock import MagicMock, patch
 
 from agents.config import SpeechToTextConfig
-from agents.ros import VOICE_SIGNALS_TOPIC, Action, Topic, VoiceSignal
+from agents.ros import VOICE_SIGNALS_TOPIC, Action, Audio, Topic, VoiceSignal
 from agents.utils import VADStatus
 from agents.components.model_component import ModelComponent
 from agents.components.speechtotext import SpeechToText
@@ -1938,3 +1938,26 @@ class TestVoiceSignalMessage:
             topics={"voice": VoiceSignal.convert(VoiceSignal.INTERRUPTED, turn_id=9)}
         )
         assert stopped == [9]
+
+
+class TestAudioMessage:
+    def test_a_sound_file_is_a_whole_sound(self):
+        clip = b"RIFF" + bytes(range(64))
+        msg = Audio.convert(clip)
+        assert bytes(msg.data) == clip
+        assert (msg.stream, msg.done) == (False, True)
+        assert (msg.sample_rate, msg.turn_id) == (0, 0)
+
+    def test_a_piece_of_a_stream_carries_its_rate_and_its_turn(self):
+        samples = np.arange(512, dtype=np.int16).tobytes()
+        msg = Audio.convert(
+            samples, sample_rate=16000, stream=True, done=False, turn_id=4
+        )
+        assert bytes(msg.data) == samples
+        assert (msg.stream, msg.done) == (True, False)
+        assert (msg.sample_rate, msg.channels, msg.turn_id) == (16000, 1, 4)
+
+    def test_a_topic_of_audio_gets_the_type_of_this_package(self):
+        topic = Topic(name="audio", msg_type="Audio")
+        assert topic.msg_type is Audio
+        assert Audio.get_ros_type().__module__.startswith("automatika_embodied_agents")

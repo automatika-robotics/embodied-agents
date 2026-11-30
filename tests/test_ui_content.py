@@ -85,6 +85,30 @@ def test_joint_state_ui_content_is_json_with_names():
     }
 
 
+def test_audio_ui_content_is_the_sound_as_base64():
+    """A client plays what it gets as a sound file"""
+    from agents.callbacks import AudioCallback
+    from agents.ros import Audio
+
+    clip = b"RIFF" + bytes(range(64))
+    callback = AudioCallback(Topic(name="voice", msg_type="Audio"))
+    callback.callback(Audio.convert(clip))
+
+    assert callback.get_output() == clip
+    assert base64.b64decode(callback._get_ui_content()) == clip
+
+
+def test_a_recording_from_the_ui_becomes_a_whole_sound():
+    """The UI sends a recording as a base64 string"""
+    from agents.ros import Audio
+
+    clip = b"RIFF" + bytes(range(64))
+    msg = Audio.convert(base64.b64encode(clip).decode())
+
+    assert bytes(msg.data) == clip
+    assert not msg.stream and msg.done
+
+
 def _chunk(text, done):
     from agents.ros import StreamingString
 

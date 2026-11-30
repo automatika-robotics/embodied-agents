@@ -8,6 +8,7 @@ from ros_sugar.io import (
     TextCallback,
     get_logger,
 )
+from ros_sugar.io.callbacks import AudioCallback as BaseAudioCallback
 from ros_sugar.io.utils import (
     convert_img_to_jpeg_str,
     image_pre_processing,
@@ -23,6 +24,24 @@ from .utils import (
 from .utils.actions import JointsData
 
 __all__ = ["GenericCallback", "TextCallback"]
+
+
+class AudioCallback(BaseAudioCallback):
+    """
+    Audio Callback class. Its get method returns the sound as bytes
+    """
+
+    def _get_output(self, **_) -> Optional[bytes]:
+        """
+        Gets the sound as bytes.
+        :rtype: bytes | None
+        """
+        if not self.msg:
+            return None
+        # A fixed sound file is kept as its bytes
+        if isinstance(self.msg, bytes):
+            return self.msg
+        return self.msg.data.tobytes()
 
 
 class StreamingStringCallback(TextCallback):
