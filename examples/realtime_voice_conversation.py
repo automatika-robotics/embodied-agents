@@ -12,9 +12,10 @@ processes.
   remembered only as far as it was spoken.
 - "Stop" or "wait" gets no more than an "Okay.", which the system prompt asks for.
 
-It needs an Ollama server with the model named below, a microphone and a
-loudspeaker. If the agent hears itself and stops its own answers, set
-``mute_while_agent_speaks`` in the listener's config.
+It needs an Ollama server with the model named below, the ``ptts`` package for
+the voice model (``pip install ptts``), a microphone and a loudspeaker. If the
+agent hears itself and stops its own answers, set ``mute_while_agent_speaks`` in
+the listener's config.
 
 Usage:
     python3 examples/realtime_voice_conversation.py
@@ -85,11 +86,16 @@ assistant.set_system_prompt(
     "quiet, reply with just 'Okay.'"
 )
 
-# Speaks on the default loudspeaker with the local model for its device
+# Speaks on the default loudspeaker. The small Phonon model runs on one CPU core
 voice = TextToSpeech(
     inputs=[reply],
     outputs=[],
-    config=TextToSpeechConfig(enable_local_model=True, play_on_device=True),
+    config=TextToSpeechConfig(
+        enable_local_model=True,
+        device_local_model="cpu",
+        local_model_path="gradium/phonon-31m-en",
+        play_on_device=True,
+    ),
     trigger=reply,
     component_name="voice",
 )
