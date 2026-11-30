@@ -39,6 +39,7 @@ from agents.ros import (
     SystemActionRegistry,
     VisionLanguageAction,
     component_action,
+    component_fallback,
 )
 from agents.components.cortex import Cortex
 from agents.utils.scratch import Scratchpad
@@ -2502,6 +2503,14 @@ class TestTheWaitTool:
         assert comp._wait(-1).startswith("Error:")
 
 
+class _Assistant:
+    """A component with a fallback of its own, as a model component has"""
+
+    @component_fallback
+    def fallback_to_local(self) -> ActionReturnType:
+        return True, ""
+
+
 class TestToolsFromTheRegistry:
     """Everything a component offers reaches Cortex through the action
     registry the Launcher built: described methods with their schema whole,
@@ -2575,6 +2584,25 @@ class TestToolsFromTheRegistry:
         )
 
         assert comp._tool_refs == {"vision-track": "vision/track"}
+
+    def test_the_fallbacks_of_a_component_are_not_offered(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = _make_cortex([], mock_model_client, "test_cortex_registry_fallbacks")
+        comp._managed_components = {"assistant": _Assistant()}
+
+        self._register(
+            comp,
+            _method("assistant", "fallback_to_local"),
+            _method("assistant", "reset_history"),
+            # the same name on a component that does not declare it a fallback
+            _method("vision", "fallback_to_local"),
+        )
+
+        assert comp._tool_refs == {
+            "assistant-reset_history": "assistant/reset_history",
+            "vision-fallback_to_local": "vision/fallback_to_local",
+        }
 
     def test_an_action_server_is_a_goal_tool(self, rclpy_init, mock_model_client):
         comp = _make_cortex([], mock_model_client, "test_cortex_registry_server")

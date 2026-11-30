@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 from agents.clients import RoboMLWSClient
 from agents.config import LLMConfig
-from agents.ros import StreamingString, Topic, VoiceSignal
+from agents.ros import Action, StreamingString, Topic, VoiceSignal
 from agents.components.llm import LLM
 from agents.components.model_component import ModelComponent
 from agents.utils import get_prompt_template
@@ -49,6 +49,22 @@ class TestLLMConstruction:
             component_name="test_llm_local",
         )
         assert comp.config.enable_local_model is True
+
+    def test_a_change_of_model_client_can_be_set_as_a_fallback(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = LLM(
+            inputs=[Topic(name="in", msg_type="String")],
+            outputs=[Topic(name="out", msg_type="String")],
+            model_client=mock_model_client,
+            config=LLMConfig(),
+            component_name="test_llm_client_change",
+        )
+        switch = Action(method=comp.change_model_client, args=("backup",))
+
+        # it is a component action, which a recipe can set as a fallback too
+        comp.on_component_fail(action=switch, max_retries=3)
+        comp.on_algorithm_fail(action=switch, max_retries=3)
 
     def test_no_client_no_local_raises(self, rclpy_init):
         with pytest.raises(RuntimeError):

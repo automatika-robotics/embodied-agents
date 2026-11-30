@@ -208,7 +208,7 @@ If you don't configure any fallbacks, the component uses `broadcast_status()` as
 
 ## Model-Specific Fallbacks
 
-`ModelComponent` provides two additional fallback methods designed for AI workloads. Both are decorated with `@component_fallback`, which validates that the component is in a valid lifecycle state before executing, and both follow the [action contract](./component_actions.md#the-action-contract): they return `(success, message)`, and report a failure by returning `False` with its reason instead of raising.
+`ModelComponent` provides two additional recovery methods designed for AI workloads. `fallback_to_local()` is decorated with `@component_fallback`, which validates that the component is in a valid lifecycle state before executing. `change_model_client()` is a `@component_action`, so Cortex's planner can call it as well; a recipe sets either as a fallback. Both follow the [action contract](./component_actions.md#the-action-contract): they return `(success, message)`, and report a failure by returning `False` with its reason instead of raising.
 
 ### Falling Back to a Local Model
 
