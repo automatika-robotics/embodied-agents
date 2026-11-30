@@ -388,7 +388,7 @@ class SpeakerRecognizer:
         model_path: str,
         speakers: Dict[str, Union[str, List[str]]],
         speakers_file: Optional[str] = None,
-        threshold: float = 0.45,
+        threshold: float = 0.35,
         sample_rate: int = 16000,
         ncpu: int = 1,
         device: str = "cpu",

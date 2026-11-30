@@ -1261,7 +1261,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     :param speaker_threshold: How alike a voice must be to that of a person in
                               `speakers` to get their name. Lower values name more
                               short turns and more strangers.
-                              Range: 0.0–1.0. Defaults to 0.45.
+                              Range: 0.0–1.0. Defaults to 0.35.
     :type speaker_threshold: float
 
     :param device_speaker: Device for Speaker Recognition ('cpu' or 'cuda').
@@ -1384,7 +1384,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     speakers_file: Optional[str] = field(default=None)
     ignore_unknown_speakers: bool = field(default=False)
     speaker_threshold: float = field(
-        default=0.45, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
+        default=0.35, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
     )
     device_speaker: Literal["cpu", "cuda"] = field(
         default="cpu", validator=base_validators.in_(["cpu", "cuda"])

@@ -465,7 +465,7 @@ class TestSTTEndOfSpeech:
             model_path=load_model.return_value,
             speakers={"ana": "ana.wav"},
             speakers_file=None,
-            threshold=0.45,
+            threshold=stt.config.speaker_threshold,
             sample_rate=16000,
             ncpu=1,
             device="cuda",
