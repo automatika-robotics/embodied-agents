@@ -39,7 +39,6 @@ from agents.ros import (
     SystemActionRegistry,
     VisionLanguageAction,
     component_action,
-    component_fallback,
 )
 from agents.components.cortex import Cortex
 from agents.utils.scratch import Scratchpad
@@ -54,7 +53,7 @@ def _registry(*entries):
     return registry
 
 
-def _method(owner, name, described=True, phase=None):
+def _method(owner, name, described=True, phase=None, fallback=False):
     """A component method entry, described the way the decorator stores it"""
     schema = None
     if described:
@@ -78,6 +77,7 @@ def _method(owner, name, described=True, phase=None):
         name=name,
         kind=COMPONENT_METHOD,
         schema=schema,
+        fallback=fallback,
     )
     return entry, None
 
@@ -2503,14 +2503,6 @@ class TestTheWaitTool:
         assert comp._wait(-1).startswith("Error:")
 
 
-class _Assistant:
-    """A component with a fallback of its own, as a model component has"""
-
-    @component_fallback
-    def fallback_to_local(self) -> ActionReturnType:
-        return True, ""
-
-
 class TestToolsFromTheRegistry:
     """Everything a component offers reaches Cortex through the action
     registry the Launcher built: described methods with their schema whole,
@@ -2589,19 +2581,15 @@ class TestToolsFromTheRegistry:
         self, rclpy_init, mock_model_client
     ):
         comp = _make_cortex([], mock_model_client, "test_cortex_registry_fallbacks")
-        comp._managed_components = {"assistant": _Assistant()}
 
         self._register(
             comp,
-            _method("assistant", "fallback_to_local"),
-            _method("assistant", "reset_history"),
-            # the same name on a component that does not declare it a fallback
-            _method("vision", "fallback_to_local"),
+            _method("assistant", "fallback_to_local", fallback=True),
+            _method("assistant", "change_model_client"),
         )
 
         assert comp._tool_refs == {
-            "assistant-reset_history": "assistant/reset_history",
-            "vision-fallback_to_local": "vision/fallback_to_local",
+            "assistant-change_model_client": "assistant/change_model_client"
         }
 
     def test_an_action_server_is_a_goal_tool(self, rclpy_init, mock_model_client):

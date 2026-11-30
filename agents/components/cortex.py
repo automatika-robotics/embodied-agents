@@ -36,7 +36,6 @@ from ..ros import (
     VisionLanguageAction,
     actions,
     get_logger,
-    get_methods_with_decorator,
     get_ros_msg_fields_dict,
     ros_msg_to_str,
 )
@@ -284,7 +283,6 @@ class Cortex(ModelComponent, Monitor):
         self._active_routines: Set[str] = set()
 
         # Monitor-side: Launcher populates these when it detects Cortex
-        self._managed_components: Dict[str, BaseComponent] = {}
         self._components_to_monitor: List[str] = []
         self._service_components = None
         self._action_components = None
@@ -348,7 +346,7 @@ class Cortex(ModelComponent, Monitor):
     ):
         """Initialize Monitor capabilities. Called by the Launcher."""
         # Store component references for introspection by inspect_component
-        self._managed_components = {}
+        self._managed_components: Dict[str, BaseComponent] = {}
         if components:
             for comp in components:
                 self._managed_components[comp.node_name] = comp
@@ -803,17 +801,11 @@ class Cortex(ModelComponent, Monitor):
         be asked to do by name, built from every component whatever process
         it runs in. Cortex's own entries are left out (no spooky behaviour).
         """
-        # do not register a components fallbacks as methods
-        fallbacks = {
-            f"{owner}/{name}"
-            for owner, component in self._managed_components.items()
-            for name in get_methods_with_decorator(component, "component_fallback")
-        }
         for entry in self._action_registry.list():
             # Skip monitors own methods
             if entry.owner in (self.node_name, MONITOR_OWNER):  # skip monitor owned
                 continue
-            if entry.ref in fallbacks:  # skip fallbacks
+            if entry.fallback:  # skip fallbacks
                 continue
             # Create tools for component methods, action servers and service requests
             tool = self._tool_from_entry(entry)
