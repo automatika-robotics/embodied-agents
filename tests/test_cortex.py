@@ -1969,6 +1969,24 @@ class TestCompilingPlans:
         assert time.monotonic() - started < 5
         handle.canceled.assert_called_once()
 
+    def test_the_end_of_a_routine_does_not_wait_for_the_next_check(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(mock_model_client, "test_cortex_compile_end_wait")
+        comp.config.monitoring_interval = 30
+        self._picture_taken(comp)
+        started = time.monotonic()
+        plan = [
+            _step("vision-take_picture", topic_name="/cam"),
+            _step("wait", duration=0.3),
+        ]
+
+        results, aborted = comp._execute_plan(plan, _Handle(), MagicMock())
+
+        assert not aborted
+        assert time.monotonic() - started < 5
+        assert results[1]["result"].startswith("Waited")
+
     def test_a_run_that_cannot_be_built_runs_step_by_step(
         self, rclpy_init, mock_model_client
     ):

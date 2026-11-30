@@ -2699,9 +2699,13 @@ class Cortex(ModelComponent, Monitor):
             if state["step_message"]:
                 text += f": {state['step_message']}"
             self._send_feedback(goal_handle, feedback_msg, plan_step, text)
-            # Wait for the next check, unless the task is cancelled
+            # Wait for the next check, unless the routine ends or the task is cancelled
             until = time.monotonic() + self.config.monitoring_interval
-            while time.monotonic() < until and not goal_handle.is_cancel_requested:
+            while (
+                time.monotonic() < until
+                and not goal_handle.is_cancel_requested
+                and not RoutineStatus(routine.state["status"]).is_terminal()
+            ):
                 time.sleep(0.05)
 
     @staticmethod
