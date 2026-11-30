@@ -359,6 +359,16 @@ class SemanticRouter(LLM):
 
         return route_topics
 
+    def _deploy_local_model(self):
+        """Deploy the local LLM, which only a router that routes with an LLM
+        can route with"""
+        if self.routing_mode is not RouterMode.LLM:
+            raise RuntimeError(
+                f"a router in {self.routing_mode.value} mode has no local model "
+                "to route with"
+            )
+        super()._deploy_local_model()
+
     def custom_on_configure(self):
         self.get_logger().debug(f"Current Status: {self.health_status.value}")
 

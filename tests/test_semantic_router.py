@@ -235,6 +235,21 @@ class TestDecisionMode:
         assert router.model_client is decision_client and router.db_client is None
         assert router._internal_config.minimum_confidence == 0.3
 
+    def test_falling_back_to_a_local_model_is_refused(
+        self, rclpy_init, routes, decision_client
+    ):
+        router = decision_router(decision_client, routes, name="no_local_model")
+
+        # the action itself, without the check that the component is running
+        switched, why = SemanticRouter.fallback_to_local.__wrapped__(router)
+
+        assert not switched
+        assert "DECISION mode has no local model" in why
+        # the router keeps its model and goes on routing with it
+        assert router.model_client is decision_client and router.local_model is None
+        router._decision_mode_execution_step()
+        router.publishers_dict["nav"].publish.assert_called_once()
+
     def test_the_routes_are_the_options_of_one_choice(
         self, rclpy_init, routes, decision_client
     ):
