@@ -83,7 +83,7 @@ class Cortex(ModelComponent, Monitor):
     :param actions: The action palette -- a list of Action objects with
         descriptions, representing the actions available to the planner.
     :type actions: list[Action]
-    :param output: Output topic for publishing results for tasks where an action is not required or a plan is not generated.
+    :param output: Output topic for the planner's text. Its answer to a task that needs no steps, and its closing sentence on how a task with steps went.
     :type output: Topic
     :param model_client: The model client for LLM inference.
         Optional if ``enable_local_model`` is set to True in the config.
@@ -148,6 +148,13 @@ class Cortex(ModelComponent, Monitor):
         "- The wait tool holds for a number of seconds when a step needs time "
         "to take effect. Do not use it to wait for a running goal: its progress "
         "is reported to you as it runs."
+    )
+
+    # The end of the planning prompt, after every addendum
+    _CLOSING_PROMPT = (
+        "\n\nWhen the steps of a task have run, or a step has failed and you "
+        "cannot go on, respond with one short sentence that tells what happened: "
+        "that it is done, or that it could not be done and why."
     )
 
     _CONFIRMATION_PROMPT = (
@@ -239,7 +246,7 @@ class Cortex(ModelComponent, Monitor):
 
         # Planning-prompt addenda. The effective planning prompt is always
         # _PLANNING_PROMPT + _robot_description + _sensors_description
-        # + _memory_addendum
+        # + _memory_addendum + _events_addendum + _CLOSING_PROMPT
         self._robot_description = ""  # set by set_robot_description()
         self._sensors_description = ""  # set by set_sensor_descriptions()
         self._memory_addendum = ""  # set by _augment_planning_prompt_for_memory()
@@ -1822,7 +1829,7 @@ class Cortex(ModelComponent, Monitor):
     def _compose_planning_prompt(self) -> None:
         """Rebuild the effective planning prompt from the base prompt plus
         every active addendum (robot identity, attached sensors, memory
-        guidance).
+        guidance), ended by how a task is closed.
 
         Single source of truth and Idempotent.
         """
@@ -1832,6 +1839,7 @@ class Cortex(ModelComponent, Monitor):
             + self._sensors_description
             + self._memory_addendum
             + self._events_addendum
+            + self._CLOSING_PROMPT
         )
         self.config._system_prompt = self._effective_planning_prompt
         self._session.system_prompt = self._effective_planning_prompt
@@ -1999,7 +2007,8 @@ class Cortex(ModelComponent, Monitor):
             )
             for i, result in enumerate(executed_results):
                 self._session.add_tool_result(f"done_{i}", result["result"])
-        self._session.add_reply(outcome)
+        if outcome:
+            self._session.add_reply(outcome)
 
     def _process_planning_calls(
         self,
@@ -2075,6 +2084,8 @@ class Cortex(ModelComponent, Monitor):
         if planning is None:
             planning = self._build_planning_messages(task)
         output = ""
+        # Nothing is left of an earlier call if this one fails
+        self._planning_output = None
         extra_tokens = estimate_tokens(json.dumps(all_tools)) if all_tools else 0
         budget = self._history_budget
 
@@ -3051,7 +3062,11 @@ class Cortex(ModelComponent, Monitor):
             with self._main_goal_lock:
                 self._cancel_all_active_clients()
                 goal_handle.abort()
-        self._remember_task(executed_results, feedback)
+        # NOTE: A task the planner ended itself is remembered by its own closing text.
+        self._remember_task(
+            executed_results,
+            (self._planning_output or "") if voluntarily_stopped else feedback,
+        )
 
     def main_action_callback(self, goal_handle):
         """Action server callback. Iterative plan-execute loop.
@@ -3100,6 +3115,9 @@ class Cortex(ModelComponent, Monitor):
                 if all_executed_results:
                     # We already executed some steps — LLM signalled done
                     voluntarily_stopped = True
+                    # Its closing text tells how the task went
+                    if self._planning_output:
+                        self._publish(result={"output": self._planning_output})
                     break
                 # First iteration, no plan at all
                 text_output = self._planning_output or ""

@@ -431,6 +431,72 @@ class TestCortexPlanning:
         mock_model_client.inference.assert_called_once()  # the first task only
         assert [m["role"] for m in comp._session.request()] == ["system"]
 
+    def _task_with_a_step(self, comp, mock_model_client, closing):
+        """Run a task of one step, after which the planner writes `closing`"""
+        mock_model_client.inference.side_effect = [
+            mock_model_client.inference.return_value,
+            closing,
+        ]
+        comp._execute_plan = MagicMock(
+            return_value=(
+                [{"step": 0, "action": "set_led", "result": "LED set to green"}],
+                False,
+            )
+        )
+        comp._publish = MagicMock()
+        handle = MagicMock(is_active=True)
+        handle.request.task = "light up"
+        return comp.main_action_callback(handle)
+
+    def test_the_closing_text_of_a_task_is_published_and_remembered(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_closing_text", 3)
+
+        result = self._task_with_a_step(
+            comp, mock_model_client, {"output": "The light is green now."}
+        )
+
+        assert result.success is True
+        comp._publish.assert_called_once_with(
+            result={"output": "The light is green now."}
+        )
+        assert comp._session.request()[-1] == {
+            "role": "assistant",
+            "content": "The light is green now.",
+        }
+
+    def test_without_a_closing_text_the_record_ends_with_the_results(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_no_closing_text", 3)
+
+        result = self._task_with_a_step(comp, mock_model_client, {"output": ""})
+
+        assert result.success is True
+        comp._publish.assert_not_called()
+        # not with the feedback line, which the planner would repeat later
+        assert comp._session.request()[-1] == {
+            "role": "tool",
+            "tool_call_id": "done_0",
+            "content": "LED set to green",
+        }
+
+    def test_the_closing_text_of_an_earlier_task_is_not_used_again(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_stale_closing", 3)
+        self._task_with_a_step(
+            comp, mock_model_client, {"output": "The light is green now."}
+        )
+        comp._publish.reset_mock()
+
+        # the planner cannot be reached when the next task's step has run
+        self._task_with_a_step(comp, mock_model_client, None)
+
+        comp._publish.assert_not_called()
+        assert comp._session.request()[-1]["role"] == "tool"
+
     def test_plan_task_no_tool_calls_returns_none(self, rclpy_init, mock_model_client):
         mock_model_client.inference.return_value = {
             "output": "I don't need to do anything.",
@@ -1131,7 +1197,10 @@ class TestCortexSensorDescriptions:
         comp.set_sensor_descriptions([])
 
         assert comp._sensors_description == ""
-        assert comp._effective_planning_prompt == comp._PLANNING_PROMPT
+        assert (
+            comp._effective_planning_prompt
+            == comp._PLANNING_PROMPT + comp._CLOSING_PROMPT
+        )
 
 
 def _make_mock_plugin_with_describe(
@@ -1250,6 +1319,8 @@ class TestCortexRobotDescription:
         assert comp._PLANNING_PROMPT in prompt
         assert "Robot Identity" in prompt
         assert "Memory Guidance" in prompt
+        # how a task is closed stays the end of the prompt
+        assert prompt.endswith(comp._CLOSING_PROMPT)
 
 
 class TestStandingInForTheMonitor:
