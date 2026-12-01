@@ -140,7 +140,7 @@ A robot without a microphone or a loudspeaker is talked with through the web UI:
 - **The listener** hears a stream on its `Audio` input topic with `listen_on_device=False`.
 - **The speaker** sends its audio to its `Audio` output topic as a stream with `stream_output=True`.
 - **A websocket of the UI node** (`voice_routes` in `agents/ui.py`) carries both streams and the voice signals between those topics and the browser. It is served at `/api/agents/voice` when the UI has an `Audio` input or output.
-- **The page** has a Talk button on the `Audio` input. Its scripts are in `agents/static`.
+- **The page** has a Talk button on the `Audio` input, which opens a view of the talk over the page. Its scripts and styles are in `agents/static`.
 
 | Direction | Frame | Content |
 | --------- | ----- | ------- |

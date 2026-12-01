@@ -88,7 +88,7 @@ def _in_audio_element(topic_name: str, **_):
             ),
             Button(
                 UkIcon(icon="audio-lines"),
-                onclick="agentsVoice.toggle(this)",  # in static/voice.js
+                onclick="agentsVoice.start()",  # in static/voice.js
                 cls=f"{AT.primary} uk-icon-button",
                 title="Talk",
             ),

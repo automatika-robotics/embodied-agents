@@ -1086,7 +1086,10 @@ def augment_api(ui_node):
 
 UI_EXTENSIONS["agents"] = augment_ui
 UI_ROUTES["agents"] = augment_api
-UI_STATIC["agents"] = (Path(__file__).parent / "static", ["voice.js"])
+UI_STATIC["agents"] = (
+    Path(__file__).parent / "static",
+    ["voice.js", "voice_view.js"],
+)
 
 # =========================================================================
 # Additional Primitives (Augment Sugarcoat primitives)

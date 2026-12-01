@@ -198,7 +198,7 @@ def test_an_audio_input_can_be_recorded_or_talked_over():
 
     # the recording of the UI itself, sent to this topic
     assert 'id="mic"' in element and "startAudioRecording(this)" in element
-    assert "agentsVoice.toggle(this)" in element
+    assert "agentsVoice.start()" in element
 
 
 def test_the_scripts_of_the_voice_element_are_given_to_the_ui():
@@ -207,11 +207,12 @@ def test_the_scripts_of_the_voice_element_are_given_to_the_ui():
     import agents.ros  # noqa: F401
 
     folder, scripts = UI_STATIC["agents"]
-    assert scripts == ["voice.js"]
-    # the page loads the first, which fetches the other when a talk starts
-    assert (folder / "voice.js").is_file()
-    assert (folder / "voice_worklet.js").is_file()
+    assert scripts == ["voice.js", "voice_view.js"]
+    # the page loads these two, which fetch the others
+    for name in (*scripts, "voice_worklet.js", "voice.css"):
+        assert (folder / name).is_file()
     assert "ext/agents/voice_worklet.js" in (folder / "voice.js").read_text()
+    assert "ext/agents/voice.css" in (folder / "voice_view.js").read_text()
 
 
 # ---------------------------------------------------------------------------

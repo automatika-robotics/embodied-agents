@@ -8,7 +8,7 @@ const agentsVoice = (() => {
     const WORKLET = "ext/agents/voice_worklet.js";
     let talk = null; // the talk going on, if any
 
-    async function start(current) {
+    async function connect(current) {
         current.microphone = await navigator.mediaDevices.getUserMedia({
             // Setup echo cancellation 
             audio: {
@@ -21,16 +21,25 @@ const agentsVoice = (() => {
         // Use one audio context for the microphone and the robot's voice
         current.audio = new AudioContext();
         await current.audio.audioWorklet.addModule(WORKLET);
+        // Stop here if the talk was ended while it started
+        if (talk !== current) return release(current);
         // Cut the microphone into frames for the robot
         const frames = new AudioWorkletNode(current.audio, "voice-capture");
         // Lead the frames to the output through a silent gain, so that the node runs
         const silent = current.audio.createGain();
         silent.gain.value = 0;
-        current.audio.createMediaStreamSource(current.microphone).connect(frames).connect(silent);
+        const source = current.audio.createMediaStreamSource(current.microphone);
+        source.connect(frames).connect(silent);
         silent.connect(current.audio.destination);
         // Play what the robot says
         const player = new AudioWorkletNode(current.audio, "voice-playback");
         player.connect(current.audio.destination);
+        // Let the view follow the sound of the microphone and of the robot's voice
+        const heard = current.audio.createAnalyser();
+        source.connect(heard);
+        const said = current.audio.createAnalyser();
+        player.connect(said);
+        agentsVoiceView.listen(heard, said);
 
         // Open the websocket last
         const scheme = location.protocol === "https:" ? "wss:" : "ws:";
@@ -59,45 +68,51 @@ const agentsVoice = (() => {
             } else if (message.kind === AGENT_STOPPED && !message.complete) {
                 player.port.postMessage("drop");
             }
+            agentsVoiceView.signal(message.kind);
         }
 
         socket.onmessage = (event) => receive(event.data);
         socket.onclose = () => stop("The talk has ended");
     }
 
-    function stop(why) {
-        if (!talk) return;
-        const ended = talk;
-        talk = null;
+    // Close the microphone, the websocket and the audio of a talk
+    function release(ended) {
         if (ended.microphone) ended.microphone.getTracks().forEach((track) => track.stop());
         if (ended.socket) {
             ended.socket.onclose = null;
             ended.socket.close();
         }
-        if (ended.audio) ended.audio.close();
-        ended.button.querySelector("uk-icon").setAttribute("icon", "audio-lines");
-        ended.button.title = why || "Talk";
+        if (ended.audio && ended.audio.state !== "closed") ended.audio.close();
     }
 
-    /** Start a talk with the robot, or end the one going on. Called by the button */
-    async function toggle(button) {
-        if (talk) {
-            stop();
-            return;
-        }
-        talk = { button };
-        // Disable the button while the talk starts, against a second start
-        button.disabled = true;
+    /** End the talk. Give the reason when it is not the user who ends it */
+    function stop(why) {
+        if (!talk) return;
+        const ended = talk;
+        talk = null;
+        release(ended);
+        agentsVoiceView.close(why);
+    }
+
+    /** Silence the microphone, or let it be heard again */
+    function mute(muted) {
+        talk.microphone.getAudioTracks()[0].enabled = !muted;
+    }
+
+    /** Start a talk with the robot, in its view. Called by the button */
+    async function start() {
+        if (talk) return;
+        const current = {};
+        talk = current;
+        agentsVoiceView.open(mute, stop);
         try {
-            await start(talk);
-            button.querySelector("uk-icon").setAttribute("icon", "square");
-            button.title = "End the talk";
+            await connect(current);
         } catch (error) {
             console.error("The talk could not start:", error);
-            stop(`The talk could not start: ${error.message}`);
+            release(current);
+            if (talk === current) stop(`The talk could not start: ${error.message}`);
         }
-        button.disabled = false;
     }
 
-    return { toggle, stop };
+    return { start, stop };
 })();

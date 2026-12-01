@@ -1,0 +1,97 @@
+/* The view of a talk with the robot, over the whole page. It takes the colors and the
+   font of the web UI, so it follows its light and dark themes */
+.agents-voice {
+    position: fixed;
+    inset: 0;
+    z-index: 10001;
+    display: grid;
+    grid-template-rows: 1fr auto auto;
+    justify-items: center;
+    align-items: center;
+    gap: 28px;
+    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+        max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    background: var(--bg-main);
+    color: var(--text-main);
+    font-family: var(--font-body);
+}
+
+/* A faint field of dots behind the ring */
+.agents-voice::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: radial-gradient(var(--border-subtle) 1px, transparent 1.4px);
+    background-size: 22px 22px;
+    opacity: 0.5;
+    mask-image: radial-gradient(circle at 50% 42%, #000 0, transparent 70%);
+}
+
+.agents-voice canvas {
+    width: min(78vmin, 520px);
+    aspect-ratio: 1;
+}
+
+/* The state of the talk */
+.agents-voice p {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    text-align: center;
+}
+
+/* The reason the talk ended is a sentence */
+.agents-voice[data-state="ended"] p {
+    font-size: 16px;
+    font-weight: 400;
+    letter-spacing: normal;
+    text-transform: none;
+}
+
+.agents-voice div {
+    position: relative;
+    display: flex;
+    gap: 18px;
+}
+
+.agents-voice button {
+    width: 62px;
+    height: 62px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--border-subtle);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-main);
+    cursor: pointer;
+    transition: transform 0.15s, background 0.2s;
+}
+
+.agents-voice button:active {
+    transform: scale(0.94);
+}
+
+.agents-voice button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.agents-voice button[aria-pressed="true"] {
+    border-color: transparent;
+    background: var(--text-main);
+    color: var(--bg-main);
+}
+
+.agents-voice button[name="end"] {
+    border-color: transparent;
+    background: var(--primary-color);
+    color: #fff;
+}
+
+.agents-voice uk-icon svg {
+    width: 24px;
+    height: 24px;
+}
