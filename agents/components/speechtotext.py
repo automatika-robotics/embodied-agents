@@ -14,6 +14,7 @@ from ..config import SpeechToTextConfig
 from ..ros import (
     ActionReturnType,
     Audio,
+    MutuallyExclusiveCallbackGroup,
     StreamingString,
     String,
     Topic,
@@ -136,6 +137,8 @@ class SpeechToText(ModelComponent):
             component_name,
             **kwargs,
         )
+        # Run triggers one at a time to hear the pieces of a stream in order
+        self.callback_group = MutuallyExclusiveCallbackGroup()
 
     def custom_on_configure(self):
         """Custom configuration"""
