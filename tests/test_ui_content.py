@@ -1,7 +1,13 @@
 """Tests for the content the UI serves for agents types."""
 
 import base64
+import importlib
 import json
+import struct
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import cv2
 import numpy as np
@@ -151,7 +157,7 @@ def test_log_starts_a_new_entry_for_each_stream():
     from fasthtml.common import to_xml
     from ros_sugar.ui_node.elements import initial_logging_card
 
-    from agents.ui_elements import _log_streaming_string_element
+    from agents.ui import _log_streaming_string_element
 
     card = initial_logging_card()
     for content in (
@@ -165,3 +171,179 @@ def test_log_starts_a_new_entry_for_each_stream():
     log = to_xml(card)
     assert log.count('id="inner-text"') == 2
     assert "</strong>Hello</span>" in log and "</strong>Bye</span>" in log
+
+
+# ---------------------------------------------------------------------------
+# The websocket to talk with the robot
+# ---------------------------------------------------------------------------
+class _UINode:
+    """A fake UI node, with what the voice websocket uses of it"""
+
+    def __init__(self, microphone=True):
+        self.out_topics = [Topic(name="mic", msg_type="Audio")] if microphone else []
+        self.in_topics = [
+            Topic(name="answer", msg_type="String"),
+            Topic(name="voice", msg_type="Audio"),
+        ]
+        self.publishers_dict = {topic.name: MagicMock() for topic in self.out_topics}
+        self.callbacks = {"voice": SimpleNamespace(msg=None)}
+        self.listeners = []
+        self.create_publisher = MagicMock()
+        self.create_subscription = MagicMock()
+
+    def add_output_listener(self, name, listener):
+        assert name == "voice"
+        self.listeners.append(listener)
+        return True
+
+    def remove_output_listener(self, name, listener):
+        self.listeners.remove(listener)
+
+    def speak(self, data, **fields):
+        """The speaker publishes on the audio output of the UI"""
+        from agents.ros import Audio
+
+        self.callbacks["voice"].msg = Audio.convert(data, **fields)
+        for listener in list(self.listeners):
+            listener()
+
+    def signal(self, kind, **fields):
+        """A voice signal arrives"""
+        from agents.ros import VoiceSignal
+
+        hear = self.create_subscription.call_args.args[2]
+        hear(VoiceSignal.convert(kind, **fields))
+
+    @property
+    def heard(self):
+        """What was published on the audio input of the UI, as (data, fields)"""
+        calls = self.publishers_dict["mic"].publish.call_args_list
+        return [(call.args[0], call.kwargs) for call in calls]
+
+
+def _voice_client(node):
+    pytest.importorskip("httpx")
+    pytest.importorskip("starlette")
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from agents.ui import voice_routes
+
+    return TestClient(Starlette(routes=voice_routes(node)))
+
+
+def _wait_for(condition, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return condition()
+
+
+def test_the_talker_is_heard_as_a_stream_that_ends_when_they_leave():
+    node = _UINode()
+    samples = bytes(range(256)) * 4
+
+    with _voice_client(node).websocket_connect("/voice?talk=1") as ws:
+        assert ws.receive_json() == {"talker": True}
+        ws.send_bytes(samples)
+
+    stream = {"sample_rate": 16000, "channels": 1, "stream": True}
+    assert _wait_for(lambda: len(node.heard) == 2)
+    assert node.heard == [
+        (samples, {**stream, "done": False}),
+        (b"", {**stream, "done": True}),
+    ]
+
+
+def test_every_piece_the_robot_says_reaches_the_talker_in_order():
+    node = _UINode()
+    stream = {"sample_rate": 24000, "stream": True, "turn_id": 4}
+
+    with _voice_client(node).websocket_connect("/voice?talk=1") as ws:
+        ws.receive_json()
+        # pieces that come at once, as when a reply starts, and the end of the reply
+        node.speak(b"\x01\x00", done=False, **stream)
+        node.speak(b"a whole sound")
+        node.speak(b"\x02\x00", done=False, **stream)
+        node.speak(b"", done=True, **stream)
+        frames = [ws.receive_bytes() for _ in range(3)]
+
+    # the sample rate, the turn, the channels and the end mark, then the samples
+    assert [(struct.unpack("<IIBBxx", f[:12]), f[12:]) for f in frames] == [
+        ((24000, 4, 1, 0), b"\x01\x00"),
+        ((24000, 4, 1, 0), b"\x02\x00"),
+        ((24000, 4, 1, 1), b""),
+    ]
+
+
+def test_one_client_talks_and_every_client_gets_the_signals():
+    from agents.ros import VoiceSignal
+
+    node = _UINode()
+    client = _voice_client(node)
+
+    with client.websocket_connect("/voice?talk=1") as talker:
+        assert talker.receive_json() == {"talker": True}
+        with client.websocket_connect("/voice?talk=1") as watcher:
+            assert watcher.receive_json() == {"talker": False}
+            node.signal(
+                VoiceSignal.AGENT_STOPPED, turn_id=4, text="Hello", complete=False
+            )
+            for ws in (talker, watcher):
+                assert ws.receive_json() == {
+                    "kind": VoiceSignal.AGENT_STOPPED,
+                    "turn_id": 4,
+                    "complete": False,
+                    "text": "Hello",
+                }
+            # the one without the microphone is not heard
+            watcher.send_bytes(b"\x01\x00")
+    # the microphone is free again when the talker has left
+    with client.websocket_connect("/voice?talk=1") as next_talker:
+        assert next_talker.receive_json() == {"talker": True}
+
+    assert _wait_for(lambda: len(node.heard) == 2)
+    assert all(data == b"" for data, _ in node.heard)
+
+
+def test_nobody_gets_the_microphone_without_an_audio_input():
+    node = _UINode(microphone=False)
+
+    with _voice_client(node).websocket_connect("/voice?talk=1") as ws:
+        assert ws.receive_json() == {"talker": False}
+
+
+def test_there_is_no_voice_websocket_without_audio_in_the_ui():
+    pytest.importorskip("starlette")
+    from agents.ui import voice_routes
+
+    node = _UINode(microphone=False)
+    node.in_topics = [Topic(name="answer", msg_type="String")]
+
+    assert voice_routes(node) == []
+    # and the voice signals are not listened to
+    node.create_subscription.assert_not_called()
+
+
+def test_the_voice_websocket_is_registered_with_the_ui():
+    pytest.importorskip("starlette")
+    from ros_sugar import UI_ROUTES
+
+    import agents.ros  # noqa: F401
+
+    routes = UI_ROUTES["agents"](_UINode())
+    assert [route.path for route in routes] == ["/voice"]
+
+
+def test_the_routes_are_there_without_the_browser_ui(monkeypatch):
+    """A robot that serves only the API may not have the packages of the browser UI"""
+    pytest.importorskip("starlette")
+    import agents.ui
+
+    monkeypatch.setitem(sys.modules, "ros_sugar.ui_node.elements", None)
+    try:
+        without_browser = importlib.reload(agents.ui)
+        assert [r.path for r in without_browser.voice_routes(_UINode())] == ["/voice"]
+    finally:
+        monkeypatch.undo()
+        importlib.reload(agents.ui)

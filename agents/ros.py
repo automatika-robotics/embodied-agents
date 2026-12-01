@@ -59,7 +59,7 @@ from ros_sugar.core import (
     SystemActionRegistry,
 )
 from ros_sugar.core.component import MutuallyExclusiveCallbackGroup
-from ros_sugar import UI_EXTENSIONS
+from ros_sugar import UI_EXTENSIONS, UI_ROUTES
 from ros_sugar.utils import (
     ActionReturnType,
     component_action as _sugar_component_action,
@@ -1067,17 +1067,24 @@ agent_types = [
 add_additional_datatypes(agent_types)
 
 # =========================================================================
-# Additional UI Elements (Augment Sugarcoat UI elements)
+# Additional UI Elements and API routes (Augment Sugarcoat UI)
 # =========================================================================
 
 
 def augment_ui():
-    from .ui_elements import INPUT_ELEMENTS, OUTPUT_ELEMENTS
+    from .ui import INPUT_ELEMENTS, OUTPUT_ELEMENTS
 
     return INPUT_ELEMENTS, OUTPUT_ELEMENTS
 
 
+def augment_api(ui_node):
+    from .ui import voice_routes
+
+    return voice_routes(ui_node)
+
+
 UI_EXTENSIONS["agents"] = augment_ui
+UI_ROUTES["agents"] = augment_api
 
 # =========================================================================
 # Additional Primitives (Augment Sugarcoat primitives)
