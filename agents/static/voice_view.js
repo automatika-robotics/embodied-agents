@@ -1,5 +1,5 @@
 /**
- * The view of a talk with the robot, over the whole page.
+ * The view of a talk with the robot, in the card of the audio input.
  */
 const agentsVoiceView = (() => {
     // What each kind of voice signal changes
@@ -27,20 +27,25 @@ const agentsVoiceView = (() => {
     styles.href = "ext/agents/voice.css";
     document.head.append(styles);
 
-    /** Open the view. `onMute` gets whether the microphone is muted, `onEnd` ends the talk */
-    function open(onMute, onEnd) {
+    // Lay the cards of the page out again, as the view changes the size of its card
+    const layout = () => typeof updateMasonryLayout === "function" && updateMasonryLayout();
+
+    /** Open the view in `card`. `onMute` gets whether the user mutes, `onEnd` ends the talk */
+    function open(card, onMute, onEnd) {
         const root = document.createElement("div");
         root.className = "agents-voice";
         root.innerHTML = `
             <canvas aria-hidden="true"></canvas>
             <p role="status"></p>
+            <ul></ul>
             <div>
                 <button name="mute" title="Mute" aria-pressed="false" disabled>
                     <uk-icon icon="mic"></uk-icon>
                 </button>
                 <button name="end" title="End the talk"><uk-icon icon="x"></uk-icon></button>
             </div>`;
-        document.body.append(root);
+        card.append(root);
+        layout();
 
         const [mute, end] = root.querySelectorAll("button");
         mute.onclick = () => {
@@ -53,9 +58,9 @@ const agentsVoiceView = (() => {
         root.onkeydown = (event) => {
             if (event.key === "Escape") onEnd();
         };
-        end.focus();
+        end.focus({ preventScroll: true });
 
-        // Read the colors of the web UI
+        // Read a color of the web UI, which changes with its theme
         const style = getComputedStyle(root);
         const color = (name) => {
             const hex = parseInt(style.getPropertyValue(name).trim().slice(1), 16);
@@ -64,12 +69,10 @@ const agentsVoiceView = (() => {
         view = {
             root,
             word: root.querySelector("p"),
+            captions: root.querySelector("ul"),
+            writing: {}, // the caption of each topic whose text is not done
             pen: root.querySelector("canvas").getContext("2d"),
-            colors: {
-                user: color("--secondary-color"),
-                agent: color("--primary-color"),
-                ink: color("--text-main"),
-            },
+            color,
             still: matchMedia("(prefers-reduced-motion: reduce)").matches,
             user: false, // whether the user speaks
             agent: false, // whether the robot speaks
@@ -98,23 +101,43 @@ const agentsVoiceView = (() => {
         if (view) Object.assign(view, CHANGES[kind]);
     }
 
+    /** Show a text of the talk as a caption, under the name of its topic */
+    function caption(topic, text, done) {
+        if (!view) return;
+        // Go on with the caption of a text that is still being written
+        let line = view.writing[topic];
+        if (!line) {
+            line = document.createElement("li");
+            line.innerHTML = "<small></small><span></span>";
+            line.firstChild.textContent = topic;
+            view.captions.append(line);
+            // Keep the last two
+            if (view.captions.children.length > 2) view.captions.firstChild.remove();
+        }
+        line.lastChild.textContent = text;
+        view.writing[topic] = done ? null : line;
+    }
+
     /** Close the view */
     function close(why) {
         if (!view) return;
         const { root, word } = view;
         view = null;
-        if (!why) {
-            root.remove();
-            return;
-        }
+        // Show why the talk ended before closing, when it is not the user who ended it
+        setTimeout(
+            () => {
+                root.remove();
+                layout();
+            },
+            why ? 2500 : 0
+        );
         root.dataset.state = "ended";
-        word.textContent = why;
-        setTimeout(() => root.remove(), 2500);
+        word.textContent = why || "";
     }
 
     function draw(now) {
         if (!view) return;
-        const { root, word, pen, colors, still, spectrum } = view;
+        const { root, word, pen, color, still, spectrum } = view;
         let state = "ready";
         if (!view.heard) state = "starting";
         else if (view.user) state = "listening";
@@ -159,12 +182,14 @@ const agentsVoiceView = (() => {
         // Color by who speaks, and go from one to the other while the robot thinks
         const time = now / 1000;
         const mix = (Math.sin(time * 2.2) + 1) / 2;
+        const user = color("--secondary-color");
+        const agent = color("--primary-color");
         const rgb = {
-            listening: colors.user,
-            speaking: colors.agent,
-            thinking: colors.user.map((v, i) => Math.round(v * (1 - mix) + colors.agent[i] * mix)),
+            listening: user,
+            speaking: agent,
+            thinking: user.map((v, i) => Math.round(v * (1 - mix) + agent[i] * mix)),
         }[state];
-        const ink = (alpha) => `rgba(${(rgb || colors.ink).join(", ")}, ${alpha})`;
+        const ink = (alpha) => `rgba(${(rgb || color("--text-main")).join(", ")}, ${alpha})`;
 
         // Draw the marks of the ring, which reach out with the voice
         const center = size / 2;
@@ -212,5 +237,5 @@ const agentsVoiceView = (() => {
         requestAnimationFrame(draw);
     }
 
-    return { open, listen, signal, close };
+    return { open, listen, signal, caption, close };
 })();

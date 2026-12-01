@@ -140,7 +140,7 @@ A robot without a microphone or a loudspeaker is talked with through the web UI:
 - **The listener** hears a stream on its `Audio` input topic with `listen_on_device=False`.
 - **The speaker** sends its audio to its `Audio` output topic as a stream with `stream_output=True`.
 - **A websocket of the UI node** (`voice_routes` in `agents/ui.py`) carries both streams and the voice signals between those topics and the browser. It is served at `/api/agents/voice` when the UI has an `Audio` input or output.
-- **The page** has a Talk button on the `Audio` input, which opens a view of the talk over the page. Its scripts and styles are in `agents/static`.
+- **The page** has a Talk button on the `Audio` input, which turns its card into a view of the talk, with the texts given to the UI as captions. Its scripts and styles are in `agents/static`.
 
 | Direction | Frame | Content |
 | --------- | ----- | ------- |
@@ -148,6 +148,7 @@ A robot without a microphone or a loudspeaker is talked with through the web UI:
 | Robot to client | text | First `{"talker": true}` or `false`: whether this client has the microphone. One client at a time gets it, with `?talk=1` |
 | Robot to client | binary | A piece of what the robot says, only for the client with the microphone: the sample rate and the turn (unsigned 32-bit, little endian), the channels and the end mark (one byte each), two unused bytes, then the samples |
 | Robot to client | text | A voice signal: `{"kind": ..., "turn_id": ..., "complete": ..., "text": ...}` |
+| Robot to client | text | A text of an output of the UI, for the captions: `{"topic": ..., "text": ..., "done": ...}` |
 
 A client drops the audio it has not played when a reply stops before its end (`AGENT_STOPPED` with `complete` false).
 

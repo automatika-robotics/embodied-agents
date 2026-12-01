@@ -198,7 +198,8 @@ def test_an_audio_input_can_be_recorded_or_talked_over():
 
     # the recording of the UI itself, sent to this topic
     assert 'id="mic"' in element and "startAudioRecording(this)" in element
-    assert "agentsVoice.start()" in element
+    # the view of the talk opens in this element
+    assert "agentsVoice.start(this)" in element and "agents-voice-input" in element
 
 
 def test_the_scripts_of_the_voice_element_are_given_to_the_ui():
@@ -225,28 +226,38 @@ class _UINode:
         self.out_topics = [Topic(name="mic", msg_type="Audio")] if microphone else []
         self.in_topics = [
             Topic(name="answer", msg_type="String"),
+            Topic(name="reply", msg_type="StreamingString"),
             Topic(name="voice", msg_type="Audio"),
         ]
         self.publishers_dict = {topic.name: MagicMock() for topic in self.out_topics}
         self.callbacks = {"voice": SimpleNamespace(msg=None)}
-        self.listeners = []
+        self.listeners = {topic.name: [] for topic in self.in_topics}
+        self.latest = {}  # of each text output, its content for the UI
         self.create_publisher = MagicMock()
         self.create_subscription = MagicMock()
 
     def add_output_listener(self, name, listener):
-        assert name == "voice"
-        self.listeners.append(listener)
+        self.listeners[name].append(listener)
         return True
 
     def remove_output_listener(self, name, listener):
-        self.listeners.remove(listener)
+        self.listeners[name].remove(listener)
+
+    def get_latest_output(self, name):
+        return self.latest.get(name)
 
     def speak(self, data, **fields):
         """The speaker publishes on the audio output of the UI"""
         from agents.ros import Audio
 
         self.callbacks["voice"].msg = Audio.convert(data, **fields)
-        for listener in list(self.listeners):
+        for listener in list(self.listeners["voice"]):
+            listener()
+
+    def write(self, name, content):
+        """A text arrives on an output of the UI"""
+        self.latest[name] = content
+        for listener in list(self.listeners[name]):
             listener()
 
     def signal(self, kind, **fields):
@@ -376,6 +387,27 @@ def test_one_client_talks_and_every_client_gets_the_signals():
 
     assert _wait_for(lambda: len(node.heard) == 2)
     assert all(data == b"" for data, _ in node.heard)
+
+
+def test_the_texts_given_to_the_ui_reach_every_client_as_captions():
+    node = _UINode()
+    client = _voice_client(node)
+
+    with client.websocket_connect("/voice?talk=1") as talker:
+        talker.receive_json()
+        with client.websocket_connect("/voice") as watcher:
+            watcher.receive_json()
+            node.write("answer", "I see a red mug.")
+            # a streamed text, as far as it is written
+            node.write("reply", {"data": "I am", "done": False})
+            node.write("reply", {"data": "", "done": True})
+            node.write("reply", {"data": "I am well.", "done": True})
+            for ws in (talker, watcher):
+                assert [ws.receive_json() for _ in range(3)] == [
+                    {"topic": "answer", "text": "I see a red mug.", "done": True},
+                    {"topic": "reply", "text": "I am", "done": False},
+                    {"topic": "reply", "text": "I am well.", "done": True},
+                ]
 
 
 def test_nobody_gets_the_microphone_without_an_audio_input():

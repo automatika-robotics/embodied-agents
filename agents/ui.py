@@ -5,6 +5,7 @@ are in the `static` folder."""
 import asyncio
 import json
 import struct
+from functools import partial
 from typing import Any, Dict, List, cast
 
 from .ros import (
@@ -16,6 +17,7 @@ from .ros import (
     PointsOfInterest,
     RGBD,
     StreamingString,
+    String,
     Trackings,
     Video,
 )
@@ -88,12 +90,12 @@ def _in_audio_element(topic_name: str, **_):
             ),
             Button(
                 UkIcon(icon="audio-lines"),
-                onclick="agentsVoice.start()",  # in static/voice.js
+                onclick="agentsVoice.start(this)",  # in static/voice.js
                 cls=f"{AT.primary} uk-icon-button",
                 title="Talk",
             ),
         ),
-        cls="no-drag ",
+        cls="no-drag agents-voice-input",
     )
 
 
@@ -128,6 +130,38 @@ async def _publish_frames(inbox: asyncio.Queue, publisher, **stream) -> None:
         await asyncio.sleep(0.016)
 
 
+def _send_to_all(outboxes: Dict, **message) -> None:
+    """Queue a message for every client of the voice websocket.
+
+    :param outboxes: Of each client, its event loop and the frames to send it
+    :param message: The message, sent as JSON
+    """
+    text = json.dumps(message)
+    for loop, outbox in list(outboxes.values()):
+        loop.call_soon_threadsafe(
+            outbox.put_nowait, {"type": "websocket.send", "text": text}
+        )
+
+
+def _send_text(ui_node, outboxes: Dict, name: str) -> None:
+    """Send the latest text of an output of the UI to every client of the voice
+    websocket, as a caption of the talk.
+
+    :param ui_node: The UI node
+    :param outboxes: Of each client, its event loop and the frames to send it
+    :param name: The name of the topic of the text
+    """
+    content = ui_node.get_latest_output(name)
+    # A streamed text comes with whether it is done
+    text, done = (
+        (content["data"], content["done"])
+        if isinstance(content, dict)
+        else (content, True)
+    )
+    if text:
+        _send_to_all(outboxes, topic=name, text=text, done=done)
+
+
 def voice_routes(ui_node) -> List:
     """The routes this package adds to the API of the UI node: a websocket to talk
     with the robot in real time, served at ``/api/agents/voice``.
@@ -135,7 +169,7 @@ def voice_routes(ui_node) -> List:
     One client talks at a time: the one that asks for the microphone with
     ``?talk=1`` while it is free. Its audio goes to the `Audio` input of the UI,
     and it gets the audio of the `Audio` output of the UI. Every client gets the
-    voice signals.
+    voice signals, and the texts of the outputs of the UI as captions.
 
     :param ui_node: The UI node
     :return: The routes, none when the UI has no `Audio` topic
@@ -155,18 +189,22 @@ def voice_routes(ui_node) -> List:
     talker = None  # the client that has the microphone
 
     def on_signal(msg) -> None:
-        text = json.dumps({
-            "kind": msg.kind,
-            "turn_id": msg.turn_id,
-            "complete": msg.complete,
-            "text": msg.text,
-        })
-        for loop, outbox in list(outboxes.values()):
-            loop.call_soon_threadsafe(
-                outbox.put_nowait, {"type": "websocket.send", "text": text}
-            )
+        _send_to_all(
+            outboxes,
+            kind=msg.kind,
+            turn_id=msg.turn_id,
+            complete=msg.complete,
+            text=msg.text,
+        )
 
     VoiceSignals(ui_node, on_signal)
+    # Send the texts given to the UI as the captions of the talk
+    for name in (
+        topic.name
+        for topic in ui_node.in_topics or []
+        if topic.msg_type in (String, StreamingString)
+    ):
+        ui_node.add_output_listener(name, partial(_send_text, ui_node, outboxes, name))
 
     async def voice(websocket) -> None:
         nonlocal talker

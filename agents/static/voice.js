@@ -69,6 +69,7 @@ const agentsVoice = (() => {
                 player.port.postMessage("drop");
             }
             agentsVoiceView.signal(message.kind);
+            if (message.topic) agentsVoiceView.caption(message.topic, message.text, message.done);
         }
 
         socket.onmessage = (event) => receive(event.data);
@@ -100,11 +101,11 @@ const agentsVoice = (() => {
     }
 
     /** Start a talk with the robot, in its view. Called by the button */
-    async function start() {
+    async function start(button) {
         if (talk) return;
         const current = {};
         talk = current;
-        agentsVoiceView.open(mute, stop);
+        agentsVoiceView.open(button.closest(".agents-voice-input"), mute, stop);
         try {
             await connect(current);
         } catch (error) {
