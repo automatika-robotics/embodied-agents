@@ -582,6 +582,124 @@ class TestTTSPlayback:
         assert speaker._signals is None
 
 
+class TestTTSStreamOutput:
+    """The audio sent to the output topic as a stream, such as to the web UI"""
+
+    @staticmethod
+    def _speaker(mock_model_client, name, **config):
+        text = Topic(name="text", msg_type="String")
+        comp = TextToSpeech(
+            inputs=[text],
+            outputs=[Topic(name="audio", msg_type="Audio")],
+            model_client=mock_model_client,
+            config=TextToSpeechConfig(stream_output=True, **config),
+            trigger=text,
+            component_name=name,
+        )
+        mock_component_internals(comp)
+        comp.publishers_dict = {"audio": MagicMock()}
+        comp.create_publisher = MagicMock()
+        comp.destroy_publisher = MagicMock()
+        comp.create_subscription = MagicMock()
+        comp.destroy_subscription = MagicMock()
+        comp.get_clock = MagicMock(return_value=Clock())
+        with patch.object(ModelComponent, "custom_on_configure"):
+            comp.custom_on_configure()
+        with patch.object(ModelComponent, "custom_on_activate"):
+            comp.custom_on_activate()
+        return comp
+
+    @pytest.fixture
+    def speaker(self, rclpy_init, mock_model_client):
+        pytest.importorskip("soundfile")
+        # the device is not to be touched
+        with patch.dict(sys.modules, {"pyaudio": None}):
+            comp = self._speaker(mock_model_client, "test_tts_stream_output")
+            yield comp
+            with patch.object(ModelComponent, "custom_on_deactivate"):
+                comp.custom_on_deactivate()
+
+    @staticmethod
+    def _pieces(speaker):
+        """The pieces sent to the output topic, as (samples, fields)."""
+        calls = speaker.publishers_dict["audio"].publish.call_args_list
+        return [(call.args[0], call.kwargs) for call in calls]
+
+    @staticmethod
+    def _signals(speaker):
+        """The voice signals the speaker sent, as (kind, turn, complete)."""
+        return [
+            (call.args[0].kind, call.args[0].turn_id, call.args[0].complete)
+            for call in speaker.create_publisher.return_value.publish.call_args_list
+        ]
+
+    def test_a_sound_goes_out_as_pieces_of_a_stream(self, speaker):
+        speaker._play(_wav(seconds=0.1), speaker._stops, turn=4, text="Hello.")
+        speaker._play(None, speaker._stops, turn=4)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+
+        *pieces, end = self._pieces(speaker)
+        # 0.1 s at 24 kHz, as 16-bit samples
+        assert sum(len(samples) for samples, _ in pieces) == 2 * 2400
+        assert all(
+            fields
+            == {
+                "sample_rate": 24000,
+                "channels": 1,
+                "stream": True,
+                "done": False,
+                "turn_id": 4,
+            }
+            for _, fields in pieces
+        )
+        # the stream ends with the reply
+        assert end[0] == b"" and end[1]["done"] and end[1]["turn_id"] == 4
+        assert self._signals(speaker) == [
+            (VoiceSignal.AGENT_STARTED, 4, False),
+            (VoiceSignal.AGENT_STOPPED, 4, True),
+        ]
+
+    def test_the_stream_is_sent_at_the_pace_it_is_played(self, speaker):
+        started = time.monotonic()
+        speaker._play(_wav(seconds=0.5), speaker._stops, turn=4, text="Hello.")
+        speaker._play(None, speaker._stops, turn=4)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+
+        # half a second of sound, sent at most 0.1 s ahead of its time
+        taken = time.monotonic() - started
+        assert 0.35 < taken < 0.9
+
+    def test_a_stop_ends_the_stream(self, speaker):
+        speaker._play(_wav(seconds=2.0), speaker._stops, turn=4, text="Hello.")
+        assert _wait_for(lambda: len(self._pieces(speaker)) > 2)
+        speaker._stop(before=5)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+        time.sleep(0.2)
+
+        *pieces, end = self._pieces(speaker)
+        assert end[0] == b"" and end[1]["done"]
+        # far less than the two seconds was sent
+        assert sum(len(samples) for samples, _ in pieces) < 2 * 24000
+        assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 4, False)
+
+    def test_whole_sounds_are_not_published_beside_the_stream(self, speaker):
+        speaker._call_inference = MagicMock(return_value={"output": _wav(0.05)})
+        speaker._create_input = MagicMock(return_value={"query": "Hello."})
+        speaker._execution_step(text="Hello.")
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+
+        assert all(fields.get("stream") for _, fields in self._pieces(speaker))
+
+    def test_the_setting_is_not_used_when_playing_on_device(
+        self, rclpy_init, mock_model_client
+    ):
+        with patch.dict(sys.modules, {"pyaudio": MagicMock()}):
+            comp = self._speaker(
+                mock_model_client, "test_tts_stream_device", play_on_device=True
+            )
+        assert comp._plays and not comp._streams
+
+
 class TestTTSLocalModel:
     """The wrapper a local TextToSpeech loads for the files of its model"""
 

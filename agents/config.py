@@ -972,6 +972,8 @@ class TextToSpeechConfig(ModelComponentConfig):
     :type local_model_options: Dict
     :param play_on_device: Whether to play the audio on available audio device (default: False).
     :type play_on_device: bool
+    :param stream_output: Whether to send the audio to the output topic as a stream in real time, such as to the web UI, instead of as whole sounds. The stream is raw 16-bit samples, sent at the pace they are to be played, and the start and the end of a reply are signalled as when playing on device. Not the same as `stream`, which is about the model giving its audio in chunks. Only used if `play_on_device` is False (default: False).
+    :type stream_output: bool
     :param device: Optional device id (int) for playing the audio. Only effective if play_on_device is True (default: None).
     :type device: int
     :param buffer_size: Size of the buffer for playing audio on device. Only effective if play_on_device is True (default: 20).
@@ -1003,6 +1005,7 @@ class TextToSpeechConfig(ModelComponentConfig):
     speaker_id: int = field(default=0, validator=base_validators.gt(-1))
     local_model_options: Dict = field(default=Factory(dict))
     play_on_device: bool = field(default=False)
+    stream_output: bool = field(default=False)
     device: Optional[int] = field(default=None)
     buffer_size: int = field(default=20)
     block_size: int = field(default=1024)

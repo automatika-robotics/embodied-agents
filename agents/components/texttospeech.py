@@ -6,6 +6,8 @@ from collections.abc import Iterator
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Union
 
+import numpy as np
+
 from ..clients import RoboMLRESPClient, RoboMLWSClient
 from ..clients.model_base import ModelClient
 from ..config import TextToSpeechConfig
@@ -28,7 +30,7 @@ from .model_component import ModelComponent
 
 class TextToSpeech(ModelComponent):
     """
-    This component takes in text input and outputs an audio representation of the text using TTS models (e.g. TransformersTTS). The generated audio can be played using any audio playback device available on the agent. When it is, the start and end of each reply are published as `VoiceSignal` messages on the `voice_signals` topic.
+    This component takes in text input and outputs an audio representation of the text using TTS models (e.g. TransformersTTS). The generated audio can be played using any audio playback device available on the agent, or sent to the output topic as a stream in real time. In both cases the start and end of each reply are published as `VoiceSignal` messages.
 
     :param inputs: The input topics for the TTS.
         This should be a list of Topic objects, limited to String type.
@@ -138,8 +140,15 @@ class TextToSpeech(ModelComponent):
         self._reply_text = ""  # the part of that reply spoken so far
         self._reply_lock = threading.Lock()
 
-        # If play_on_device is enabled, start a playing stream on a separate thread
-        if self.config.play_on_device:
+        # Whether the audio goes to the output topic as a stream
+        self._streams = self.config.stream_output and not self.config.play_on_device
+        # Whether this component plays the audio on the device, or as that stream
+        self._plays = self.config.play_on_device or self._streams
+        self._stream_fmt = (0, 1)  # sample rate and channels of the stream
+        self._due = 0.0  # time at which the next block of the stream is to be played
+
+        # If the component plays the audio, start a playing stream on a separate thread
+        if self._plays:
             self._incoming_queue = queue.Queue()
             self._stop_event = threading.Event()
             self._playback_thread: Optional[threading.Thread] = None
@@ -151,17 +160,17 @@ class TextToSpeech(ModelComponent):
     def custom_on_activate(self):
         # Empty the queues if last deactivation left anything in them
         queues = [self._texts]
-        if self.config.play_on_device:
+        if self._plays:
             queues.append(self._incoming_queue)
         for items in queues:
             with items.mutex:
                 items.queue.clear()
 
-        # Signal the start and end of the replies played on this device
+        # Signal the start and end of the replies this component plays
         self._reply_turn = None
         streamed = isinstance(self.model_client, RoboMLWSClient) and self.config.stream
-        # Only create the signals topic when playing on device
-        if self.config.play_on_device and not streamed:
+        # Only create the signals topic when this component plays the audio
+        if self._plays and not streamed:
             self._signals = VoiceSignals(self, self._voice_signal_callback)
 
         # Activate component
@@ -178,8 +187,8 @@ class TextToSpeech(ModelComponent):
                 self._signals = None
         self._texts.put(None)
 
-        if self.config.play_on_device:
-            # If play_on_device is enabled, stop the playing stream thread
+        if self._plays:
+            # If the component plays the audio, stop the playing stream thread
             self._stop_event.set()
             self._resume.set()
             self._incoming_queue.put(None)
@@ -253,24 +262,38 @@ class TextToSpeech(ModelComponent):
                     complete,
                     self._reply_text,
                 )
+                # A stream on the output topic ends with the reply
+                if self._streams:
+                    self._publish(
+                        {"output": b""},
+                        sample_rate=self._stream_fmt[0],
+                        channels=self._stream_fmt[1],
+                        stream=True,
+                        done=True,
+                        turn_id=self._reply_turn,
+                    )
                 self._reply_turn = None
 
     def _playback_audio_local(self):
-        """Play audio on local device using blocking writes.
+        """Play audio on local device using blocking writes, or send it to the
+        output topic as a stream at the pace it is to be played.
 
         Uses PyAudio in blocking output mode — ``stream.write()`` blocks
         until the hardware is ready, providing natural back-pressure
         """
-        try:
-            import pyaudio
-        except ModuleNotFoundError as e:
-            raise ModuleNotFoundError(
-                "play_on_device local device configuration for TextToSpeech "
-                "component requires soundfile and pyaudio modules to be "
-                "installed. Please install them with `pip install soundfile pyaudio`"
-            ) from e
+        audio_interface = None
+        # Open the audio interface of the device, unless the audio goes to the topic
+        if self.config.play_on_device:
+            try:
+                import pyaudio
+            except ModuleNotFoundError as e:
+                raise ModuleNotFoundError(
+                    "play_on_device local device configuration for TextToSpeech "
+                    "component requires soundfile and pyaudio modules to be "
+                    "installed. Please install them with `pip install soundfile pyaudio`"
+                ) from e
 
-        audio_interface = pyaudio.PyAudio()
+            audio_interface = pyaudio.PyAudio()
         stream = None
         fmt = (0, 0)
         try:
@@ -311,12 +334,13 @@ class TextToSpeech(ModelComponent):
     def __play_chunk(
         self, audio_bytes, audio_interface, stream, fmt, stops, turn, text
     ):
-        """Decode an audio chunk and write it to the PyAudio stream.
+        """Decode an audio chunk and write it to the PyAudio stream, or to the
+        output topic.
 
         Opens or recreates the stream if the audio format changed.
 
         :param audio_bytes: Raw audio file bytes (e.g. WAV)
-        :param audio_interface: PyAudio instance
+        :param audio_interface: PyAudio instance, None when the audio goes to the topic
         :param stream: Current PyAudio stream or None
         :param fmt: Tuple of (sample_rate, channels) of the current stream
         :param stops: Times playback had been stopped when the audio was made
@@ -328,12 +352,12 @@ class TextToSpeech(ModelComponent):
 
         with SoundFile(BytesIO(audio_bytes)) as f:
             new_fmt = (f.samplerate, f.channels)
-            if stream is None or new_fmt != fmt:
+            if audio_interface and (stream is None or new_fmt != fmt):
                 if stream is not None:
                     stream.stop_stream()
                     stream.close()
                 stream = self.__open_stream(audio_interface, new_fmt)
-                fmt = new_fmt
+            fmt = self._stream_fmt = new_fmt
 
             # Dont start a reply while the user speaks
             self.__wait_while_held(stops, turn)
@@ -355,12 +379,32 @@ class TextToSpeech(ModelComponent):
                 if self._stop_event.is_set():
                     break
                 if stops != self._stops:
-                    # Close the stream to drop the audio the device has not played
-                    stream.close()
-                    # Open a new one for the next reply
-                    stream = self.__open_stream(audio_interface, fmt)
+                    if stream:
+                        # Close the stream to drop the audio the device has not played
+                        stream.close()
+                        # Open a new one for the next reply
+                        stream = self.__open_stream(audio_interface, fmt)
                     break
-                stream.write(block.tobytes())
+                if stream:
+                    stream.write(block.tobytes())
+                    continue
+                # On the output topic the block goes out as 16-bit samples, ahead
+                # of the time it is to be played
+                self._due = max(self._due, time.monotonic())
+                samples = (np.clip(block, -1.0, 1.0) * 32767).astype(np.int16)
+                self._publish(
+                    {"output": samples.tobytes()},
+                    sample_rate=fmt[0],
+                    channels=fmt[1],
+                    stream=True,
+                    done=False,
+                    turn_id=turn,
+                )
+                self._due += len(block) / fmt[0]
+                # The stream runs 0.1 s ahead, which the receiver keeps in hand
+                ahead = self._due - 0.1 - time.monotonic()
+                if ahead > 0:
+                    time.sleep(ahead)
 
         return stream, fmt
 
@@ -528,9 +572,11 @@ class TextToSpeech(ModelComponent):
         # a websocket server streams the audio of speech models and marks its end
         try:
             tokens = self.resp_queue.get(block=True)
-            if self.config.play_on_device:
+            if self._plays:
                 self._play(tokens, self._stops)
-            self._publish({"output": tokens})
+            # A stream on the output topic takes the place of whole sounds
+            if not self._streams:
+                self._publish({"output": tokens})
         except Exception as e:
             self.get_logger().error(str(e))
             # raise a fallback trigger via health status
@@ -611,7 +657,7 @@ class TextToSpeech(ModelComponent):
 
             # The end of the reply follows its audio to playback
             if inference_input is None:
-                if self.config.play_on_device:
+                if self._plays:
                     self._play(None, stops, turn)
                 continue
 
@@ -621,19 +667,14 @@ class TextToSpeech(ModelComponent):
                 output = result["output"]
                 # Get text to send to playback with the first audio made for it
                 text = inference_input["query"]
-                # handle streaming local model generator of audio chunks
-                if isinstance(output, Iterator):
-                    for chunk in output:
-                        if self.config.play_on_device:
-                            self._play(chunk, stops, turn, text)
-                            text = ""
+                # A model that streams gives its audio in chunks, any
+                # other model as one piece
+                for chunk in output if isinstance(output, Iterator) else [output]:
+                    if self._plays:
+                        self._play(chunk, stops, turn, text)
+                        text = ""
+                    if not self._streams:
                         self._publish({"output": chunk})
-                else:
-                    if self.config.play_on_device:
-                        self._play(output, stops, turn, text)
-
-                    # publish result
-                    self._publish(result)
 
     def _warmup(self):
         """Warm up and stat check"""
