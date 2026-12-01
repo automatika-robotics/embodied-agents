@@ -4,6 +4,7 @@
 
 const RATE = 16000; // what the listener hears at
 const FRAME = 512; // samples in a frame sent to the robot
+const TAPS = 8; // input samples on each side of an output sample that make it
 
 // Bring the microphone down to 16 kHz and post in frames of 16-bit samples
 class VoiceCapture extends AudioWorkletProcessor {
@@ -50,37 +51,56 @@ class VoiceCapture extends AudioWorkletProcessor {
     }
 }
 
-// Play the samples in the order they come, and silence when there are none
+// Play the samples in the order they come, at the rate of this context
 class VoicePlayback extends AudioWorkletProcessor {
     constructor() {
         super();
-        this.pieces = [];
-        this.at = 0; // how far into the first piece
+        this.rate = sampleRate; // sample rate of the samples that wait
+        this.waiting = new Float32Array(TAPS - 1); // the last samples played, then those to play
+        this.position = TAPS - 1; // where the next output sample falls in them
         this.port.onmessage = (event) => {
-            // Drop what has not been played when a reply is stopped
-            if (event.data === "drop") {
-                this.pieces = [];
-                this.at = 0;
-            } else {
-                this.pieces.push(event.data);
+            const { rate, samples } = event.data;
+            // Drop what has not been played when a reply is stopped or its rate changes
+            if (event.data === "drop" || rate !== this.rate) {
+                this.waiting = new Float32Array(TAPS - 1);
+                this.position = TAPS - 1;
             }
+            if (!samples) return;
+            this.rate = rate;
+            // Add the samples to those that wait
+            const waiting = new Float32Array(this.waiting.length + samples.length);
+            waiting.set(this.waiting);
+            waiting.set(samples, this.waiting.length);
+            this.waiting = waiting;
         };
     }
 
     process(_, outputs) {
         const output = outputs[0][0];
-        let filled = 0;
-        while (filled < output.length && this.pieces.length) {
-            const piece = this.pieces[0];
-            const count = Math.min(output.length - filled, piece.length - this.at);
-            output.set(piece.subarray(this.at, this.at + count), filled);
-            filled += count;
-            this.at += count;
-            if (this.at === piece.length) {
-                this.pieces.shift();
-                this.at = 0;
+        const step = this.rate / sampleRate;
+        // Filter out what this context cannot hold, when the samples have a higher rate
+        const scale = Math.min(1, 1 / step);
+        // Make each output sample from the TAPS samples on each side of it
+        for (let n = 0; n < output.length && this.position + TAPS < this.waiting.length; n++) {
+            const at = Math.floor(this.position);
+            let sum = 0;
+            let weights = 0;
+            for (let k = at - TAPS + 1; k <= at + TAPS; k++) {
+                const x = (k - this.position) * scale;
+                const y = x / TAPS;
+                // Weigh each by a windowed sinc of its distance to the output sample
+                const sines = Math.sin(Math.PI * x) * Math.sin(Math.PI * y);
+                const weight = x === 0 ? 1 : sines / (Math.PI * Math.PI * x * y);
+                sum += this.waiting[k] * weight;
+                weights += weight;
             }
+            output[n] = sum / weights;
+            this.position += step;
         }
+        // Forget the samples that no output sample needs any more
+        const played = Math.floor(this.position) - TAPS + 1;
+        this.waiting = this.waiting.subarray(played);
+        this.position -= played;
         return true;
     }
 }
