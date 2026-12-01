@@ -43,6 +43,13 @@ class AudioCallback(BaseAudioCallback):
             return self.msg
         return self.msg.data.tobytes()
 
+    def _get_ui_content(self, **_) -> str:
+        """Get ui content for audio. A piece of a stream gives none,
+        it is played by the voice element"""
+        if getattr(self.msg, "stream", False):
+            return ""
+        return super()._get_ui_content()
+
 
 class StreamingStringCallback(TextCallback):
     def __init__(self, input_topic, node_name: str = "") -> None:

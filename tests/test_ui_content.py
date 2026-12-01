@@ -1,5 +1,6 @@
 """Tests for the content the UI serves for agents types."""
 
+import asyncio
 import base64
 import importlib
 import json
@@ -104,6 +105,18 @@ def test_audio_ui_content_is_the_sound_as_base64():
     assert base64.b64decode(callback._get_ui_content()) == clip
 
 
+def test_a_piece_of_a_stream_is_not_shown_as_a_sound_to_play():
+    """The log would fill with players of a fraction of a second each"""
+    from agents.callbacks import AudioCallback
+    from agents.ros import Audio
+
+    callback = AudioCallback(Topic(name="voice", msg_type="Audio"))
+    callback.callback(Audio.convert(bytes(64), sample_rate=24000, stream=True))
+
+    # the UI logs no empty content
+    assert callback._get_ui_content() == ""
+
+
 def test_a_recording_from_the_ui_becomes_a_whole_sound():
     """The UI sends a recording as a base64 string"""
     from agents.ros import Audio
@@ -171,6 +184,34 @@ def test_log_starts_a_new_entry_for_each_stream():
     log = to_xml(card)
     assert log.count('id="inner-text"') == 2
     assert "</strong>Hello</span>" in log and "</strong>Bye</span>" in log
+
+
+def test_an_audio_input_can_be_recorded_or_talked_over():
+    pytest.importorskip("fasthtml")
+    pytest.importorskip("monsterui")
+    from fasthtml.common import to_xml
+
+    from agents.ros import Audio
+    from agents.ui import INPUT_ELEMENTS
+
+    element = to_xml(INPUT_ELEMENTS[Audio]("mic"))
+
+    # the recording of the UI itself, sent to this topic
+    assert 'id="mic"' in element and "startAudioRecording(this)" in element
+    assert "agentsVoice.toggle(this)" in element
+
+
+def test_the_scripts_of_the_voice_element_are_given_to_the_ui():
+    from ros_sugar import UI_STATIC
+
+    import agents.ros  # noqa: F401
+
+    folder, scripts = UI_STATIC["agents"]
+    assert scripts == ["voice.js"]
+    # the page loads the first, which fetches the other when a talk starts
+    assert (folder / "voice.js").is_file()
+    assert (folder / "voice_worklet.js").is_file()
+    assert "ext/agents/voice_worklet.js" in (folder / "voice.js").read_text()
 
 
 # ---------------------------------------------------------------------------
@@ -248,11 +289,41 @@ def test_the_talker_is_heard_as_a_stream_that_ends_when_they_leave():
         ws.send_bytes(samples)
 
     stream = {"sample_rate": 16000, "channels": 1, "stream": True}
-    assert _wait_for(lambda: len(node.heard) == 2)
-    assert node.heard == [
-        (samples, {**stream, "done": False}),
-        (b"", {**stream, "done": True}),
+    assert _wait_for(lambda: node.heard and node.heard[-1][1]["done"])
+    *pieces, last = node.heard
+    # all of the audio, also what was not published yet when they left
+    assert b"".join(data for data, _ in node.heard) == samples
+    assert all(fields == {**stream, "done": False} for _, fields in pieces)
+    assert last[1] == {**stream, "done": True}
+
+
+def test_frames_that_come_together_are_published_as_one_piece():
+    """A burst of pieces, as after a stall of the connection, would overflow the
+    queue of the topic"""
+    from agents.ui import _publish_frames
+
+    publisher = MagicMock()
+    burst = [bytes([n]) * 4 for n in range(40)]
+
+    async def talk():
+        inbox = asyncio.Queue()
+        for frame in burst:
+            inbox.put_nowait(frame)
+        task = asyncio.create_task(_publish_frames(inbox, publisher, stream=True))
+        await asyncio.sleep(0.005)
+        # a frame right after a piece waits for what else may come
+        inbox.put_nowait(b"next")
+        assert publisher.publish.call_count == 1
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    asyncio.run(talk())
+
+    assert [call.args[0] for call in publisher.publish.call_args_list] == [
+        b"".join(burst),
+        b"next",
     ]
+    assert publisher.publish.call_args.kwargs == {"stream": True, "done": False}
 
 
 def test_every_piece_the_robot_says_reaches_the_talker_in_order():

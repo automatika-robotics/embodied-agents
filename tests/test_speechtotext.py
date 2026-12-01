@@ -14,7 +14,14 @@ from builtin_interfaces.msg import Time
 from unittest.mock import MagicMock, patch
 
 from agents.config import SpeechToTextConfig
-from agents.ros import VOICE_SIGNALS_TOPIC, Action, Audio, Topic, VoiceSignal
+from agents.ros import (
+    VOICE_SIGNALS_TOPIC,
+    Action,
+    Audio,
+    MutuallyExclusiveCallbackGroup,
+    Topic,
+    VoiceSignal,
+)
 from agents.utils import VADStatus
 from agents.components.model_component import ModelComponent
 from agents.components.speechtotext import SpeechToText
@@ -1373,6 +1380,11 @@ class TestSTTStream:
     @staticmethod
     def _blocks(stt):
         return [call.args[0] for call in stt._hear_block.call_args_list]
+
+    def test_the_pieces_of_a_stream_are_heard_one_at_a_time(self, stt):
+        # triggers of the component never run at the same time, so the pieces of a
+        # burst are heard in the order they came
+        assert isinstance(stt.callback_group, MutuallyExclusiveCallbackGroup)
 
     def test_a_stream_is_cut_into_the_blocks_of_the_device(self, stt):
         size = 2 * stt.config._block_size

@@ -3,6 +3,7 @@
 import base64
 from array import array
 from enum import Enum
+from pathlib import Path
 from typing import Callable, Union, Any, Dict, List, Optional, Tuple
 import numpy as np
 from attrs import define, field, Factory
@@ -59,7 +60,7 @@ from ros_sugar.core import (
     SystemActionRegistry,
 )
 from ros_sugar.core.component import MutuallyExclusiveCallbackGroup
-from ros_sugar import UI_EXTENSIONS, UI_ROUTES
+from ros_sugar import UI_EXTENSIONS, UI_ROUTES, UI_STATIC
 from ros_sugar.utils import (
     ActionReturnType,
     component_action as _sugar_component_action,
@@ -1085,6 +1086,7 @@ def augment_api(ui_node):
 
 UI_EXTENSIONS["agents"] = augment_ui
 UI_ROUTES["agents"] = augment_api
+UI_STATIC["agents"] = (Path(__file__).parent / "static", ["voice.js"])
 
 # =========================================================================
 # Additional Primitives (Augment Sugarcoat primitives)

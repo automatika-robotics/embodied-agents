@@ -135,20 +135,21 @@ For HTTP clients, streaming is handled at the client level using generator-based
 
 ## Voice over the Web UI
 
-A robot without a microphone or a loudspeaker is talked with through the web UI. Three pieces carry the conversation, and the listener and the speaker work as they do on a device:
+A robot without a microphone or a loudspeaker is talked with through the web UI:
 
-- **The listener** hears a stream on its `Audio` input topic with `listen_on_device=False`. The pieces of the stream are cut into the blocks the device gives, so pause texts, turn detection and interruption are the same.
-- **The speaker** sends its audio to its `Audio` output topic with `stream_output=True`: raw 16-bit samples at the pace they are to be played, a tenth of a second ahead. It signals the start and the end of each reply as when playing on a device, and ends each reply with an empty piece marked `done`.
-- **A websocket of the UI node** carries both streams and the voice signals between those topics and a client. It is `voice_routes` in `agents/ui.py`, added to the API through sugarcoat's `UI_ROUTES` and served at `/api/agents/voice`. It uses the first `Audio` input and the first `Audio` output given to `enable_ui`, and is only there when the UI has at least one of them.
+- **The listener** hears a stream on its `Audio` input topic with `listen_on_device=False`.
+- **The speaker** sends its audio to its `Audio` output topic as a stream with `stream_output=True`.
+- **A websocket of the UI node** (`voice_routes` in `agents/ui.py`) carries both streams and the voice signals between those topics and the browser. It is served at `/api/agents/voice` when the UI has an `Audio` input or output.
+- **The page** has a Talk button on the `Audio` input. Its scripts are in `agents/static`.
 
 | Direction | Frame | Content |
 | --------- | ----- | ------- |
-| Client to robot | binary | Microphone samples: 16 kHz, 16-bit, mono. Only heard from the client that has the microphone |
-| Robot to client | text | First `{"talker": true}` or `false`: whether this client has the microphone. A client asks for it with `?talk=1` and gets it if nobody has it |
-| Robot to client | binary | A piece of what the robot says: the sample rate and the turn (unsigned 32-bit, little endian), the channels and the end mark (one byte each), two unused bytes, then the samples. Only sent to the client that has the microphone |
-| Robot to client | text | A voice signal: `{"kind": ..., "turn_id": ..., "complete": ..., "text": ...}`, with the kinds of `VoiceSignal`. Sent to every client |
+| Client to robot | binary | Microphone samples: 16 kHz, 16-bit, mono |
+| Robot to client | text | First `{"talker": true}` or `false`: whether this client has the microphone. One client at a time gets it, with `?talk=1` |
+| Robot to client | binary | A piece of what the robot says, only for the client with the microphone: the sample rate and the turn (unsigned 32-bit, little endian), the channels and the end mark (one byte each), two unused bytes, then the samples |
+| Robot to client | text | A voice signal: `{"kind": ..., "turn_id": ..., "complete": ..., "text": ...}` |
 
-Every piece and every signal is sent, in the order it arrived. A client drops the audio it has not played when a reply stops before its end (`AGENT_STOPPED` with `complete` false). The empty piece with the end mark only says that the reply has no more audio.
+A client drops the audio it has not played when a reply stops before its end (`AGENT_STOPPED` with `complete` false).
 
 ## Configuration Chain
 

@@ -1,5 +1,6 @@
 """What this package adds to the web UI of sugarcoat: the elements of its message
-types in the browser, and its own routes in the API."""
+types in the browser, and its own routes in the API. The scripts of the elements
+are in the `static` folder."""
 
 import asyncio
 import json
@@ -68,7 +69,35 @@ OUTPUT_ELEMENTS = {
     Decision: _log_text_element,
 }
 
-INPUT_ELEMENTS = {}
+
+def _in_audio_element(topic_name: str, **_):
+    """The input of an `Audio` topic. A button to send a recording, and one to talk
+    with the robot in real time"""
+    from fasthtml.common import Button, P
+    from monsterui.all import AT, DivCentered, DivHStacked, UkIcon
+
+    return DivCentered(
+        DivHStacked(
+            P("Send audio: "),
+            Button(
+                UkIcon(icon="mic"),
+                id=topic_name,
+                onclick="startAudioRecording(this)",  # in the UI's audio_manager.js
+                cls=f"{AT.primary} uk-icon-button",
+                uk_tooltip="title: Record; pos: left",
+            ),
+            Button(
+                UkIcon(icon="audio-lines"),
+                onclick="agentsVoice.toggle(this)",  # in static/voice.js
+                cls=f"{AT.primary} uk-icon-button",
+                title="Talk",
+            ),
+        ),
+        cls="no-drag ",
+    )
+
+
+INPUT_ELEMENTS = {Audio: _in_audio_element}
 
 
 async def _send_frames(websocket, outbox: asyncio.Queue) -> None:
@@ -79,6 +108,24 @@ async def _send_frames(websocket, outbox: asyncio.Queue) -> None:
     """
     while True:
         await websocket.send(await outbox.get())
+
+
+async def _publish_frames(inbox: asyncio.Queue, publisher, **stream) -> None:
+    """Publish the audio of the client that has the microphone, as it comes.
+
+    Frames that come together are published as one piece to not saturate the queue
+
+    :param inbox: The frames received from the client
+    :param publisher: The publisher of the `Audio` input of the UI
+    :param stream: The format of the stream, as the publisher takes it
+    """
+    while True:
+        piece = await inbox.get()
+        while not inbox.empty():
+            piece += inbox.get_nowait()
+        publisher.publish(piece, done=False, **stream)
+        # Half the time between two frames
+        await asyncio.sleep(0.016)
 
 
 def voice_routes(ui_node) -> List:
@@ -151,17 +198,21 @@ def voice_routes(ui_node) -> List:
         outboxes[websocket] = (loop, outbox)
         sender = asyncio.create_task(_send_frames(websocket, outbox))
         stream = {"sample_rate": 16000, "channels": 1, "stream": True}
+        inbox: asyncio.Queue = asyncio.Queue()
+        publishing = asyncio.create_task(_publish_frames(inbox, publisher, **stream))
         try:
             async for frame in websocket.iter_bytes():
                 if publisher:
-                    publisher.publish(frame, done=False, **stream)
+                    inbox.put_nowait(frame)
         finally:
             sender.cancel()
+            publishing.cancel()
             del outboxes[websocket]
             if publisher:
                 talker = None
                 ui_node.remove_output_listener(speaker, on_piece)
                 # The stream of the microphone ends when the talker leaves
-                publisher.publish(b"", done=True, **stream)
+                rest = b"".join(inbox.get_nowait() for _ in range(inbox.qsize()))
+                publisher.publish(rest, done=True, **stream)
 
     return [WebSocketRoute("/voice", voice)]
