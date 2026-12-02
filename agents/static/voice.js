@@ -39,7 +39,6 @@ const agentsVoice = (() => {
         source.connect(heard);
         const said = current.audio.createAnalyser();
         player.connect(said);
-        agentsVoiceView.listen(heard, said);
 
         // Open the websocket last
         const scheme = location.protocol === "https:" ? "wss:" : "ws:";
@@ -65,6 +64,9 @@ const agentsVoice = (() => {
             const message = JSON.parse(data);
             if (message.talker === false) {
                 stop("Someone else is talking with the robot");
+            } else if (message.talker) {
+                // Show the talk as ready once the robot hears this client
+                agentsVoiceView.listen(heard, said);
             } else if (message.kind === AGENT_STOPPED && !message.complete) {
                 player.port.postMessage("drop");
             }
