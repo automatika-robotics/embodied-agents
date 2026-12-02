@@ -101,15 +101,15 @@ const agentsVoiceView = (() => {
         if (view) Object.assign(view, CHANGES[kind]);
     }
 
-    /** Show a text of the talk as a caption, under the name of its topic */
-    function caption(topic, text, done) {
+    /** Show a text of the talk as a caption, under the name of the component it is from */
+    function caption({ topic, source, text, done }) {
         if (!view) return;
         // Go on with the caption of a text that is still being written
         let line = view.writing[topic];
         if (!line) {
             line = document.createElement("li");
             line.innerHTML = "<small></small><span></span>";
-            line.firstChild.textContent = topic;
+            line.firstChild.textContent = source;
             view.captions.append(line);
             // Keep the last two
             if (view.captions.children.length > 2) view.captions.firstChild.remove();

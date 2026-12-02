@@ -69,7 +69,7 @@ const agentsVoice = (() => {
                 player.port.postMessage("drop");
             }
             agentsVoiceView.signal(message.kind);
-            if (message.topic) agentsVoiceView.caption(message.topic, message.text, message.done);
+            if (message.topic) agentsVoiceView.caption(message);
         }
 
         socket.onmessage = (event) => receive(event.data);

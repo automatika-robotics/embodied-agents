@@ -143,13 +143,14 @@ def _send_to_all(outboxes: Dict, **message) -> None:
         )
 
 
-def _send_text(ui_node, outboxes: Dict, name: str) -> None:
+def _send_text(ui_node, outboxes: Dict, name: str, source: str) -> None:
     """Send the latest text of an output of the UI to every client of the voice
     websocket, as a caption of the talk.
 
     :param ui_node: The UI node
     :param outboxes: Of each client, its event loop and the frames to send it
     :param name: The name of the topic of the text
+    :param source: The name of the component the text is from
     """
     content = ui_node.get_latest_output(name)
     # A streamed text comes with whether it is done
@@ -159,7 +160,7 @@ def _send_text(ui_node, outboxes: Dict, name: str) -> None:
         else (content, True)
     )
     if text:
-        _send_to_all(outboxes, topic=name, text=text, done=done)
+        _send_to_all(outboxes, topic=name, source=source, text=text, done=done)
 
 
 def voice_routes(ui_node) -> List:
@@ -199,12 +200,23 @@ def voice_routes(ui_node) -> List:
 
     VoiceSignals(ui_node, on_signal)
     # Send the texts given to the UI as the captions of the talk
+    components = (ui_node.system_info or {}).get("components", {})
     for name in (
         topic.name
         for topic in ui_node.in_topics or []
         if topic.msg_type in (String, StreamingString)
     ):
-        ui_node.add_output_listener(name, partial(_send_text, ui_node, outboxes, name))
+        source = next(
+            (
+                component
+                for component, info in components.items()
+                if name in (topic["name"] for topic in info["out_topics"])
+            ),
+            name,
+        )
+        ui_node.add_output_listener(
+            name, partial(_send_text, ui_node, outboxes, name, source)
+        )
 
     async def voice(websocket) -> None:
         nonlocal talker

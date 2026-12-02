@@ -148,7 +148,7 @@ A robot without a microphone or a loudspeaker is talked with through the web UI:
 | Robot to client | text | First `{"talker": true}` or `false`: whether this client has the microphone. One client at a time gets it, with `?talk=1` |
 | Robot to client | binary | A piece of what the robot says, only for the client with the microphone: the sample rate and the turn (unsigned 32-bit, little endian), the channels and the end mark (one byte each), two unused bytes, then the samples |
 | Robot to client | text | A voice signal: `{"kind": ..., "turn_id": ..., "complete": ..., "text": ...}` |
-| Robot to client | text | A text of an output of the UI, for the captions: `{"topic": ..., "text": ..., "done": ...}` |
+| Robot to client | text | A text of an output of the UI, for the captions: `{"topic": ..., "source": ..., "text": ..., "done": ...}`, where the source is the component that published it |
 
 A client drops the audio it has not played when a reply stops before its end (`AGENT_STOPPED` with `complete` false).
 

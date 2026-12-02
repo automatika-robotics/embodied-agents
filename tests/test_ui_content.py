@@ -233,6 +233,13 @@ class _UINode:
         self.callbacks = {"voice": SimpleNamespace(msg=None)}
         self.listeners = {topic.name: [] for topic in self.in_topics}
         self.latest = {}  # of each text output, its content for the UI
+        # the components of the recipe, as the launcher gives them to the UI node
+        self.system_info = {
+            "components": {
+                "assistant": {"out_topics": [{"name": "reply"}]},
+                "listener": {"out_topics": [{"name": "speech"}]},
+            }
+        }
         self.create_publisher = MagicMock()
         self.create_subscription = MagicMock()
 
@@ -403,10 +410,26 @@ def test_the_texts_given_to_the_ui_reach_every_client_as_captions():
             node.write("reply", {"data": "", "done": True})
             node.write("reply", {"data": "I am well.", "done": True})
             for ws in (talker, watcher):
+                # each under the component it is from, or its topic when none is
                 assert [ws.receive_json() for _ in range(3)] == [
-                    {"topic": "answer", "text": "I see a red mug.", "done": True},
-                    {"topic": "reply", "text": "I am", "done": False},
-                    {"topic": "reply", "text": "I am well.", "done": True},
+                    {
+                        "topic": "answer",
+                        "source": "answer",
+                        "text": "I see a red mug.",
+                        "done": True,
+                    },
+                    {
+                        "topic": "reply",
+                        "source": "assistant",
+                        "text": "I am",
+                        "done": False,
+                    },
+                    {
+                        "topic": "reply",
+                        "source": "assistant",
+                        "text": "I am well.",
+                        "done": True,
+                    },
                 ]
 
 
