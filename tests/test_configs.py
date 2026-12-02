@@ -33,13 +33,12 @@ class TestLLMConfig:
         c = LLMConfig(history_size=1)
         assert c.history_size == 1
 
-    def test_interim_generation_requires_stream(self):
-        with pytest.raises(ValueError):
-            LLMConfig(interim_generation=True)
-        config = LLMConfig(stream=True, interim_generation=True)
+    def test_replies_are_prepared_at_a_pause_by_default(self):
+        assert LLMConfig().interim_generation
+        config = LLMConfig(stream=True, interim_generation=False)
         # Multiprocess launch path: config survives a JSON round trip
         rebuilt = LLMConfig(**json.loads(config.to_json()))
-        assert rebuilt.interim_generation
+        assert not rebuilt.interim_generation
 
     def test_session_history_is_not_negative(self):
         from agents.config import CortexConfig
@@ -176,6 +175,12 @@ class TestSTTConfig:
         # the openWakeWord-era model fields are gone
         assert not hasattr(c, "melspectrogram_model_path")
         assert not hasattr(c, "embedding_model_path")
+
+    def test_the_words_so_far_are_sent_at_a_short_pause_by_default(self):
+        c = SpeechToTextConfig()
+        assert c.interim_transcripts is True
+        assert c.pause_duration_ms == 96
+        assert c.enable_turn_detection is False
 
     def test_wakeword_requires_vad(self):
         with pytest.raises(ValueError):

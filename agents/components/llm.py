@@ -196,6 +196,10 @@ class LLM(ModelComponent):
             self.db_client.check_connection()
             self.db_client.initialize()
 
+        # Interim generation does not work without streaming
+        if not self.config.stream:
+            self.config.interim_generation = False
+
         # A reply streamed by a websocket server cannot be held
         if self.config.interim_generation and isinstance(
             self.model_client, RoboMLWSClient

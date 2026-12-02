@@ -621,10 +621,13 @@ class TextToSpeech(ModelComponent):
         turn = getattr(msg, "turn_id", 0)
         if turn and turn < self._stopped_before:
             return
-        self._turn = turn
 
         # A streamed reply ends at its text marked done
         done = getattr(msg, "done", True)
+        # Skip an interim text, as the text that replaces it follows
+        if not done and not getattr(msg, "stream", False):
+            return
+        self._turn = turn
 
         # create inference input
         inference_input = self._create_input(*args, **kwargs)

@@ -88,8 +88,8 @@ class LLMConfig(ModelComponentConfig):
     :param stream: Publish the llm output as a stream of tokens, useful when sending llm output to a user facing client or to a TTS component. Cannot be used in conjunction with tool calling.
         Default is false
     :type stream: bool
-    :param interim_generation: Start the reply on an interim text of the user's turn (e.g. from a SpeechToText component with ``interim_transcripts``) and hold it until the turn is over. It is published if the text of the turn is still the same, else the turn is answered anew. Requires stream to be True.
-        Default is false
+    :param interim_generation: Start the reply on an interim text of the user's turn (e.g. from a SpeechToText component with ``interim_transcripts``) and hold it until the turn is over. It is published if the text of the turn is still the same, else the turn is answered anew. Each reply that is answered anew is one more call to the model. This parameter only takes effect when stream is set to True.
+        Default is True
     :type interim_generation: bool
     :param break_character: A string character marking that the output thus far received in a stream should be published. This parameter only takes effect when stream is set to True. As stream output is received token by token, it is useful to publish full sentences instead of individual tokens as the components output (for example, for downstream text to speech conversion). This value can be set to an empty string to publish output token by token.
         Default is '.' (period)
@@ -142,7 +142,7 @@ class LLMConfig(ModelComponentConfig):
     temperature: float = field(default=0.8, validator=base_validators.gt(0.0))
     max_new_tokens: int = field(default=512, validator=base_validators.gt(0))
     stream: bool = field(default=False)
-    interim_generation: bool = field(default=False)
+    interim_generation: bool = field(default=True)
     break_character: str = field(default=".")
     response_terminator: str = field(default="<<Response Ended>>")
     strip_think_tokens: bool = field(default=True)
@@ -176,11 +176,6 @@ class LLMConfig(ModelComponentConfig):
     def _not_empty(self, _, value):
         if not value:
             raise ValueError("response_terminator must not be an empty string")
-
-    @interim_generation.validator
-    def _check_interim_generation(self, _, value):
-        if value and not self.stream:
-            raise ValueError("interim_generation requires stream to be set to True")
 
     def _get_inference_params(self) -> Dict:
         """get_inference_params.
@@ -385,8 +380,8 @@ class MLLMConfig(LLMConfig):
     :param stream: Publish the llm output as a stream of tokens, useful when sending llm output to a user facing client or to a TTS component. Cannot be used in conjunction with tool calling.
         Default is false
     :type stream: bool
-    :param interim_generation: Start the reply on an interim text of the user's turn (e.g. from a SpeechToText component with ``interim_transcripts``) and hold it until the turn is over. It is published if the text of the turn is still the same, else the turn is answered anew. Requires stream to be True.
-        Default is false
+    :param interim_generation: Start the reply on an interim text of the user's turn (e.g. from a SpeechToText component with ``interim_transcripts``) and hold it until the turn is over. It is published if the text of the turn is still the same, else the turn is answered anew. Each reply that is answered anew is one more call to the model. This parameter only takes effect when stream is set to True.
+        Default is True
     :type interim_generation: bool
     :param break_character: A string character marking that the output thus far received in a stream should be published. This parameter only takes effect when stream is set to True. As stream output is received token by token, it is useful to publish full sentences instead of individual tokens as the components output (for example, for downstream text to speech conversion). This value can be set to an empty string to publish output token by token.
         Default is '.' (period)
@@ -1090,17 +1085,16 @@ class SpeechToTextConfig(ModelComponentConfig):
                               so that its text is ready if their turn ends there.
                               Only used if `enable_vad` is True and if shorter than
                               `min_silence_duration_ms`.
-                              Defaults to 200.
+                              Defaults to 96.
     :type pause_duration_ms: int
 
     :param interim_transcripts: Publish what the user has said so far at each pause,
                                 marked not done, on `StreamingString` outputs. The text
                                 of the whole turn follows when the turn is over and
                                 replaces it. Lets a reply be prepared before the turn
-                                is over; a `pause_duration_ms` of about 100 gives it
-                                the earliest start.
+                                is over, by an LLM with `interim_generation`.
                                 Only used if `enable_vad` is True.
-                                Defaults to False.
+                                Defaults to True.
     :type interim_transcripts: bool
 
     :param enable_turn_detection: Ask a turn model at each pause whether the user is done
@@ -1323,8 +1317,8 @@ class SpeechToTextConfig(ModelComponentConfig):
     )
     wakeword_phrase: Union[str, List[str]] = field(default="ok robot")
     min_silence_duration_ms: int = field(default=500)
-    pause_duration_ms: int = field(default=200)
-    interim_transcripts: bool = field(default=False)
+    pause_duration_ms: int = field(default=96)
+    interim_transcripts: bool = field(default=True)
     enable_turn_detection: bool = field(default=False)
     max_silence_duration_ms: int = field(default=3000)
     non_interrupting_phrases: List[str] = field(

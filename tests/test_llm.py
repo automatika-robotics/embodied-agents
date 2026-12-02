@@ -1504,6 +1504,17 @@ class TestLLMInterimGeneration:
         ]
         assert self._published(llm)[-2:] == [("Anna.", 8, False), ("", 8, True)]
 
+    def test_without_streaming_no_reply_is_prepared(
+        self, llm, receive, mock_model_client
+    ):
+        llm.config.stream = False
+        type(mock_model_client).context_length = PropertyMock(return_value=None)
+        with patch.object(ModelComponent, "custom_on_configure"):
+            llm.custom_on_configure()
+        assert llm.config.interim_generation is False
+        receive("What time is it?", done=False, turn_id=7)
+        mock_model_client.inference.assert_not_called()
+
     def test_a_reply_streamed_by_a_websocket_server_is_not_held(self, llm):
         llm.model_client = MagicMock(spec=RoboMLWSClient)
         type(llm.model_client).context_length = PropertyMock(return_value=None)

@@ -327,6 +327,19 @@ class TestTTSPlayback:
         ]
         assert spoken == ["First sentence.", "A new answer."]
 
+    def test_an_interim_text_is_not_spoken(self, speaker, pyaudio, mock_model_client):
+        mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
+        # the listener sends the words so far at a pause, then the whole turn
+        self._receive(speaker, "What time", turn_id=7, done=False)
+        self._receive(speaker, "What time is it?", turn_id=7)
+        assert _wait_for(lambda: self._played(pyaudio) == 1)
+        time.sleep(0.05)
+        assert self._played(pyaudio) == 1
+        spoken = [
+            call.args[0]["query"] for call in mock_model_client.inference.call_args_list
+        ]
+        assert spoken == ["What time is it?"]
+
     def test_an_interruption_stops_the_reply(self, speaker, pyaudio, mock_model_client):
         mock_model_client.inference.side_effect = lambda _: {"output": _wav()}
         self._receive(speaker, "One.", turn_id=7, stream=True, done=False)
