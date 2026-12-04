@@ -267,6 +267,8 @@ class TestRouterConfig:
     def test_construction(self):
         c = SemanticRouterConfig(router_name="test_router")
         assert c.router_name == "test_router"
+        # A text at a pause is routed too, unless it is turned off
+        assert c.interim_routing is True
 
     def test_distance_func_options(self):
         for func in ["l2", "ip", "cosine"]:

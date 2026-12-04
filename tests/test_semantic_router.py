@@ -4,7 +4,7 @@ import pytest
 from unittest.mock import MagicMock, PropertyMock, patch
 
 from agents.config import SemanticRouterConfig, LLMConfig
-from agents.ros import Action, Topic, Route, StreamingString
+from agents.ros import Action, Topic, Route, String, StreamingString
 from agents.components.llm import LLM
 from agents.components.semantic_router import SemanticRouter, RouterMode
 from agents.clients.model_base import ModelClient
@@ -538,8 +538,8 @@ class TestQuestionRoutes:
 
 
 class TestInterimRouting:
-    """With `interim_routing` a text marked as not done is routed as well, and the
-    text that ends the turn follows it"""
+    """With `interim_routing`, the default, a text marked as not done is routed as
+    well, and the text that ends the turn follows it"""
 
     @pytest.fixture
     def router(self, rclpy_init, decision_client):
@@ -553,7 +553,7 @@ class TestInterimRouting:
         router = decision_router(
             decision_client,
             routes,
-            config=SemanticRouterConfig(router_name="interim", interim_routing=True),
+            config=SemanticRouterConfig(router_name="interim"),
             name="interim_router",
         )
         router.publishers_dict["chat"].output_topic = chat
@@ -610,6 +610,20 @@ class TestInterimRouting:
         assert decision_client.inference.call_count == 2
         router.publishers_dict["nav"].publish.assert_called_once_with(
             "Hello, go to the kitchen", turn_id=7, speaker=""
+        )
+
+    def test_a_plain_string_is_routed_as_a_whole_text(self, router, decision_client):
+        """A `String` has no mark for a text that is not done, so the setting
+        only acts on a `StreamingString` input"""
+        decision_client.inference.return_value = decision_answer("nav", 0.9)
+        heard = Topic(name="in", msg_type="String")
+        callback = heard.msg_type.callback(heard)
+        router.trig_callbacks = {"in": callback}
+        callback.callback(String.convert("Go to the kitchen"))
+        router._execution_step(topic=heard, msg=callback.msg)
+
+        router.publishers_dict["nav"].publish.assert_called_once_with(
+            "Go to the kitchen", turn_id=0, speaker=""
         )
 
     def test_a_text_still_being_streamed_is_not_routed(self, router, decision_client):
