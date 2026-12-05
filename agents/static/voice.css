@@ -1,0 +1,127 @@
+/* The view of a talk with the robot, in the card of the audio input. It takes the
+   colors and the font of the web UI */
+.agents-voice {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    padding: 4px 8px 12px;
+    color: var(--text-main);
+    font-family: var(--font-body);
+}
+
+/* Give the view room in its card and in the card of the inputs */
+.inner-main-card:has(.agents-voice),
+.main-card:has(.agents-voice) {
+    max-height: none;
+}
+
+/* Hide the buttons of the input while the view is open */
+.agents-voice-input:has(.agents-voice) > :not(.agents-voice) {
+    display: none;
+}
+
+.agents-voice canvas {
+    width: min(100%, 42vh, 380px);
+    aspect-ratio: 1;
+}
+
+/* The state of the talk */
+.agents-voice p {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    text-align: center;
+}
+
+/* The reason the talk ended is a sentence */
+.agents-voice[data-state="ended"] p {
+    font-size: 15px;
+    font-weight: 400;
+    letter-spacing: normal;
+    text-transform: none;
+}
+
+/* The captions: the last two texts, the newest at the bottom, in a space that
+   stays the same so that the card does not change its size */
+.agents-voice ul {
+    width: 100%;
+    height: 8.4em;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 6px;
+    list-style: none;
+    font-size: 14px;
+    line-height: 1.4;
+    text-align: center;
+}
+
+.agents-voice li:not(:last-child) {
+    opacity: 0.55;
+}
+
+/* The topic a caption came on */
+.agents-voice small {
+    display: block;
+    color: var(--text-muted);
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+
+/* Show the end of a long text, in three lines */
+.agents-voice span {
+    max-height: 4.2em;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column-reverse;
+}
+
+.agents-voice div {
+    display: flex;
+    gap: 14px;
+}
+
+.agents-voice button {
+    width: 46px;
+    height: 46px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--border-subtle);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-main);
+    cursor: pointer;
+    transition: transform 0.15s, background 0.2s;
+}
+
+.agents-voice button:active {
+    transform: scale(0.94);
+}
+
+.agents-voice button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.agents-voice button[aria-pressed="true"] {
+    border-color: transparent;
+    background: var(--text-main);
+    color: var(--bg-main);
+}
+
+.agents-voice button[name="end"] {
+    border-color: transparent;
+    background: var(--primary-color);
+    color: #fff;
+}
+
+.agents-voice uk-icon svg {
+    width: 20px;
+    height: 20px;
+}

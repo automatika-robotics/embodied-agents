@@ -221,6 +221,7 @@ class OllamaClient(ModelClient):
         """
         self.logger.info(f"Initializing {self.model_name} on ollama")
         checkpoint = self.model_init_params["checkpoint"]
+        keep_alive = self.model_init_params.get("keep_alive")
         try:
             # set timeout on underlying httpx client
             self.client._client.timeout = self.init_timeout
@@ -231,28 +232,29 @@ class OllamaClient(ModelClient):
             # load embedding model in memory with an empty request
             if self._is_embedding:
                 self.client.embed(
-                    model=self.model_init_params["checkpoint"],
+                    model=checkpoint,
                     input="",
-                    keep_alive=10,
+                    keep_alive=keep_alive,
                 )
             # load a decision model in memory with a stub request
             elif self.supports_decisions:
                 self.client.systemone(
-                    model=checkpoint, keep_alive=10, **DECISION_WARMUP
+                    model=checkpoint, keep_alive=keep_alive, **DECISION_WARMUP
                 )
-            # load a text generation model in memory
+            # load a text generation model in memory, with the options of its
+            # requests: another context length would load it again
             else:
                 self.client.generate(
-                    model=self.model_init_params["checkpoint"], keep_alive=10
+                    model=checkpoint,
+                    keep_alive=keep_alive,
+                    options=self.model_init_params.get("options"),
                 )
         except Exception as e:
             self.logger.error(
-                f"Failed to initialize model {self.model_init_params['checkpoint']} on Ollama, please ensure that the checkpoint name is correct. Received the following error: {e}"
+                f"Failed to initialize model {checkpoint} on Ollama, please ensure that the checkpoint name is correct. Received the following error: {e}"
             )
             raise
-        self.logger.info(
-            f"{self.model_name} with {self.model_init_params['checkpoint']} model initialized"
-        )
+        self.logger.info(f"{self.model_name} with {checkpoint} model initialized")
         if not self._is_embedding and not self.supports_decisions:
             self._warn_on_a_small_context()
 

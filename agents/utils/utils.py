@@ -418,11 +418,13 @@ def decode_json_values(arguments: Dict) -> Dict:
 
 
 class VADStatus(Enum):
-    """VAD Status for start and end of detected speech"""
+    """VAD Status for start and end of detected speech, and the pauses in it"""
 
     START = 0
     ONGOING = 1
     END = 2
+    PAUSE = 3
+    RESUME = 4
 
 
 def download(url: str, destination: Path, desc: str, timeout: float = 60) -> None:

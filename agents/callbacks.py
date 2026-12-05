@@ -1,5 +1,6 @@
-from typing import Any, Dict, Optional
 import os
+from typing import Any, Dict, Optional
+
 import cv2
 import numpy as np
 from ros_sugar.io import (
@@ -7,23 +8,47 @@ from ros_sugar.io import (
     TextCallback,
     get_logger,
 )
-
+from ros_sugar.io.callbacks import AudioCallback as BaseAudioCallback
 from ros_sugar.io.utils import (
+    convert_img_to_jpeg_str,
     image_pre_processing,
+    parse_format,
     process_encoding,
     read_compressed_image,
-    parse_format,
-    convert_img_to_jpeg_str,
 )
 
 from .utils import (
     draw_detection_bounding_boxes,
     draw_points_2d,
 )
-
 from .utils.actions import JointsData
 
 __all__ = ["GenericCallback", "TextCallback"]
+
+
+class AudioCallback(BaseAudioCallback):
+    """
+    Audio Callback class. Its get method returns the sound as bytes
+    """
+
+    def _get_output(self, **_) -> Optional[bytes]:
+        """
+        Gets the sound as bytes.
+        :rtype: bytes | None
+        """
+        if not self.msg:
+            return None
+        # A fixed sound file is kept as its bytes
+        if isinstance(self.msg, bytes):
+            return self.msg
+        return self.msg.data.tobytes()
+
+    def _get_ui_content(self, **_) -> str:
+        """Get ui content for audio. A piece of a stream gives none,
+        it is played by the voice element"""
+        if getattr(self.msg, "stream", False):
+            return ""
+        return super()._get_ui_content()
 
 
 class StreamingStringCallback(TextCallback):
@@ -33,9 +58,8 @@ class StreamingStringCallback(TextCallback):
         self._stream_text: str = ""
 
     def callback(self, msg) -> None:
-        # self.msg is still the previous message here unless the stream is new or
-        # completed
-        if getattr(self.msg, "done", True):
+        # self.msg is the previous message unless the stream is new or completed
+        if getattr(self.msg, "done", True) or not msg.stream:
             self._stream_text = ""
         self._stream_text += msg.data
         super().callback(msg)
@@ -45,8 +69,14 @@ class StreamingStringCallback(TextCallback):
         coalesced chunks, and whether the stream is done."""
         return {"data": self._stream_text, "done": self.msg.done}
 
-    def _get_output(self, **_) -> Optional[str]:
+    def _get_output(
+        self, whole: bool = False, templated: bool = True, **_
+    ) -> Optional[str]:
         """Gets text.
+        :param whole: Get the full text of the current stream, with the template
+            of the topic applied, instead of its latest chunk
+        :param templated: Whether the template of the topic is applied to the full
+            text
         :rtype: str | None
         """
 
@@ -56,6 +86,14 @@ class StreamingStringCallback(TextCallback):
         # return str if fixed str has been read
         if isinstance(self.msg, str):
             return self.msg
+        if whole:
+            # get text thus far with template applied to it
+            if self._template and templated:
+                return self._template.render({
+                    "speaker": self.msg.speaker,
+                    self.input_topic.name: self._stream_text,
+                })
+            return self._stream_text
         # return ROS message data
         else:
             if self._template:

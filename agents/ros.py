@@ -1,6 +1,9 @@
 """The following classes provide wrappers for data being transmitted via ROS topics. These classes form the inputs and outputs of [Components](agents.components.md)."""
 
+import base64
+from array import array
 from enum import Enum
+from pathlib import Path
 from typing import Callable, Union, Any, Dict, List, Optional, Tuple
 import numpy as np
 from attrs import define, field, Factory
@@ -15,7 +18,6 @@ from shape_msgs.msg import SolidPrimitive
 # FROM SUGARCOAT
 from ros_sugar.supported_types import (
     SupportedType,
-    Audio,
     Bool,
     CameraInfo,
     Image,
@@ -58,7 +60,7 @@ from ros_sugar.core import (
     SystemActionRegistry,
 )
 from ros_sugar.core.component import MutuallyExclusiveCallbackGroup
-from ros_sugar import UI_EXTENSIONS
+from ros_sugar import UI_EXTENSIONS, UI_ROUTES, UI_STATIC
 from ros_sugar.utils import (
     ActionReturnType,
     component_action as _sugar_component_action,
@@ -94,15 +96,18 @@ from automatika_embodied_agents.msg import (
     Detections3D as ROSDetections3D,
 )
 from automatika_embodied_agents.msg import (
+    Audio as ROSAudio,
     Decision as ROSDecision,
     StreamingString as ROSStreamingString,
     Video as ROSVideo,
+    VoiceSignal as ROSVoiceSignal,
     Trackings as ROSTrackings,
     TrackingsMultiSource as ROSTrackingsMultiSource,
     PointsOfInterest as ROSPointsOfInterest,
 )
 from automatika_embodied_agents.action import MoveManipulator, VisionLanguageAction
 from .callbacks import (
+    AudioCallback,
     DecisionCallback,
     DetectionsCallback,
     TrackingsCallback,
@@ -120,6 +125,8 @@ from .utils.actions import JointsData
 __all__ = [
     "String",
     "StreamingString",
+    "VoiceSignal",
+    "VOICE_SIGNALS_TOPIC",
     "Decision",
     "Video",
     "Audio",
@@ -283,12 +290,67 @@ def component_action(
 # =========================================================================
 
 
+class Audio(SupportedType):
+    """
+    Wraps the `automatika_embodied_agents.msg.Audio` message type.
+
+    This type represents sound, whole or as a piece of a stream. A whole sound is a
+    sound file with its own header, such as a WAV file. A piece of a stream is raw
+    16-bit samples with their rate, and in a spoken conversation it carries the
+    user's turn it belongs to.
+    It replaces the `Audio` type of sugarcoat for the components of this package.
+
+    **ROS2 Message Type**: `automatika_embodied_agents/msg/Audio`
+    """
+
+    callback = AudioCallback
+    _ros_type = ROSAudio
+
+    @classmethod
+    def convert(
+        cls,
+        output: Union[str, bytes],
+        sample_rate: int = 0,
+        channels: int = 1,
+        stream: bool = False,
+        done: bool = True,
+        stamp: Optional[Any] = None,
+        turn_id: int = 0,
+        **_,
+    ) -> ROSAudio:
+        """
+        Takes sound as bytes, or as a base64 encoded string, and returns an audio
+        custom msg
+
+        :param sample_rate: The rate of raw samples, 0 for a sound file
+        :param channels: The channels of raw samples
+        :param turn_id: The user's turn the sound belongs to, 0 when there is none
+        :return: ROSAudio
+        """
+        if isinstance(output, str):
+            output = base64.b64decode(output)
+        msg = ROSAudio()
+        if stamp is not None:
+            msg.header.stamp = stamp
+        msg.data = array("B", output)
+        msg.sample_rate = sample_rate
+        msg.channels = channels
+        msg.stream = stream
+        msg.done = done
+        msg.turn_id = turn_id
+        return msg
+
+
 class StreamingString(SupportedType):
     """
     Wraps the `automatika_embodied_agents.msg.StreamingString` message type.
 
     This type represents a string that is being streamed (e.g., token by token from an LLM).
     It contains fields to indicate if the stream is active and if the transmission is complete.
+    A text that is neither streamed nor complete is interim, and the next text
+    replaces it.
+    In a spoken conversation it also carries the user's turn the text belongs to and, when
+    known, who spoke.
 
     **ROS2 Message Type**: `automatika_embodied_agents/msg/StreamingString`
     """
@@ -303,10 +365,15 @@ class StreamingString(SupportedType):
         stream: bool = False,
         done: bool = True,
         stamp: Optional[Any] = None,
+        turn_id: int = 0,
+        speaker: str = "",
         **_,
     ) -> ROSStreamingString:
         """
         Takes a string and streaming info to return a streaming string custom msg
+
+        :param turn_id: The user's turn the text belongs to, 0 when there is none
+        :param speaker: Who spoke, empty when unknown
         :return: ROSStreamingString
         """
         msg = ROSStreamingString()
@@ -316,7 +383,62 @@ class StreamingString(SupportedType):
         msg.stream = stream
         msg.done = done
         msg.data = output
+        msg.turn_id = turn_id
+        msg.speaker = speaker
         return msg
+
+
+class VoiceSignal(SupportedType):
+    """
+    Wraps the `automatika_embodied_agents.msg.VoiceSignal` message type.
+
+    This type represents a change in a spoken conversation, such as the user
+    starting to speak or a reply of the agent ending.
+
+    **ROS2 Message Type**: `automatika_embodied_agents/msg/VoiceSignal`
+    """
+
+    _ros_type = ROSVoiceSignal
+
+    USER_STARTED: int = ROSVoiceSignal.USER_STARTED
+    TURN_ENDED: int = ROSVoiceSignal.TURN_ENDED
+    TURN_CANCELLED: int = ROSVoiceSignal.TURN_CANCELLED
+    INTERRUPTED: int = ROSVoiceSignal.INTERRUPTED
+    AGENT_STARTED: int = ROSVoiceSignal.AGENT_STARTED
+    AGENT_STOPPED: int = ROSVoiceSignal.AGENT_STOPPED
+
+    @classmethod
+    def convert(
+        cls,
+        output: int,
+        turn_id: int = 0,
+        text: str = "",
+        complete: bool = False,
+        stamp: Optional[Any] = None,
+        **_,
+    ) -> ROSVoiceSignal:
+        """
+        Takes the kind of a signal and what it is about to return a voice signal msg
+
+        :param output: The kind of signal, one of the kinds of this class
+        :param turn_id: The user's turn the signal is about, 0 when there is none
+        :param text: For AGENT_STOPPED, the part of the reply that was spoken
+        :param complete: For AGENT_STOPPED, whether the reply was spoken to its end
+        :param stamp: When the change happened, else the time of publishing
+        :return: ROSVoiceSignal
+        """
+        msg = ROSVoiceSignal()
+        if stamp is not None:
+            msg.header.stamp = stamp
+        msg.kind = output
+        msg.turn_id = turn_id
+        msg.text = text
+        msg.complete = complete
+        return msg
+
+
+# Topic on which the components that listen and speak publish their voice signals
+VOICE_SIGNALS_TOPIC = "voice_signals"
 
 
 class Decision(SupportedType):
@@ -924,7 +1046,9 @@ class JointState(SupportedType):
 
 
 agent_types = [
+    Audio,
     StreamingString,
+    VoiceSignal,
     Decision,
     Video,
     Detections,
@@ -944,17 +1068,28 @@ agent_types = [
 add_additional_datatypes(agent_types)
 
 # =========================================================================
-# Additional UI Elements (Augment Sugarcoat UI elements)
+# Additional UI Elements and API routes (Augment Sugarcoat UI)
 # =========================================================================
 
 
 def augment_ui():
-    from .ui_elements import INPUT_ELEMENTS, OUTPUT_ELEMENTS
+    from .ui import INPUT_ELEMENTS, OUTPUT_ELEMENTS
 
     return INPUT_ELEMENTS, OUTPUT_ELEMENTS
 
 
+def augment_api(ui_node):
+    from .ui import voice_routes
+
+    return voice_routes(ui_node)
+
+
 UI_EXTENSIONS["agents"] = augment_ui
+UI_ROUTES["agents"] = augment_api
+UI_STATIC["agents"] = (
+    Path(__file__).parent / "static",
+    ["voice.js", "voice_view.js"],
+)
 
 # =========================================================================
 # Additional Primitives (Augment Sugarcoat primitives)
@@ -1151,11 +1286,19 @@ class Route(BaseAttrs):
 
     :param routes_to: The topic that the input to the SemanticRouter is routed to.
     :type routes_to: Topic
-    :param samples: A list of sample text strings associated with this route.
+    :param description: A sentence that says what the route is for, such as "The person asks the robot to do something". A decision model or an LLM reads it in place of the samples when it chooses the route.
+    :type description: Optional[str]
+    :param question: A yes/no question about the input that decides this route by itself, such as "Is the person telling the robot to stop?". It is asked along with the choice among the other routes, and on a yes the input goes only to this route. When the questions of several routes get a yes, the first of those routes in the router's list is taken. Only for a router that routes with a decision model.
+    :type question: Optional[str]
+    :param decision_threshold: The probability of a yes that the answer to `question` needs for the route to be taken. A value between 0.0 and 1.0. Defaults to 0.8.
+    :type decision_threshold: float
+    :param samples: A list of sample text strings associated with this route. A router that routes with a vector DB needs them, since it matches the input against them.
     :type samples: list[str]
 
     Example of usage:
     ```python
+    task_route = Route(routes_to='task', description='The person asks the robot to do something')
+    stop_route = Route(routes_to='stop', question='Is the person telling the robot to stop?')
     goto_route = Route(routes_to='goto', samples=['Go to the door', 'Go to the kitchen'])
     ```
     """
@@ -1163,4 +1306,15 @@ class Route(BaseAttrs):
     routes_to: Union[Topic, Action, List[Topic], List[Action]] = field(
         converter=_get_topic_or_action
     )  # Only topics would get deserialized here
-    samples: List[str] = field()
+    description: Optional[str] = field(default=None)
+    question: Optional[str] = field(default=None)
+    decision_threshold: float = field(
+        default=0.8, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
+    )
+    samples: List[str] = field(default=Factory(list))
+
+    def __attrs_post_init__(self):
+        if not (self.samples or self.description or self.question):
+            raise ValueError(
+                "A Route needs samples, a description, or a question for a decision model."
+            )
