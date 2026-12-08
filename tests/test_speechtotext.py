@@ -152,6 +152,21 @@ class TestSTTCreateInput:
         result = stt._create_input(topic=trigger)
         assert result is None
 
+    def test_warmup_times_a_call_when_the_client_takes_the_audio_out_of_its_input(
+        self, stt, mock_model_client
+    ):
+        sounds = []
+
+        def inference(inference_input):
+            sounds.append(inference_input.pop("query"))
+            return {"output": "test"}
+
+        mock_model_client.inference.side_effect = inference
+        stt._warmup()
+        assert len(sounds) == 2
+        assert sounds[0] == sounds[1]
+        stt.get_logger().error.assert_not_called()
+
 
 class TestSTTEndOfSpeech:
     """What happens to the buffered speech when the VAD reports its end"""

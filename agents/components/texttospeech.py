@@ -664,12 +664,12 @@ class TextToSpeech(ModelComponent):
                     self._play(None, stops, turn)
                 continue
 
+            # Get text to send to playback with the first audio made for it
+            text = inference_input["query"]
             # call model inference
             result = self._call_inference(inference_input)
             if result:
                 output = result["output"]
-                # Get text to send to playback with the first audio made for it
-                text = inference_input["query"]
                 # A model that streams gives its audio in chunks, any
                 # other model as one piece
                 for chunk in output if isinstance(output, Iterator) else [output]:
@@ -695,7 +695,7 @@ class TextToSpeech(ModelComponent):
 
         # Run inference once to warm up and once to measure time
         if self.model_client:
-            self.model_client.inference(inference_input)
+            self.model_client.inference({**inference_input})
         elif hasattr(self, "local_model"):
             _drain(self.local_model(inference_input))
 

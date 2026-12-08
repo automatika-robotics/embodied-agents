@@ -93,6 +93,20 @@ class TestTTSCreateInput:
         assert result is not None
         assert result["query"] == "Direct text"
 
+    def test_warmup_times_a_call_when_the_client_takes_the_text_out_of_its_input(
+        self, tts, mock_model_client
+    ):
+        texts = []
+
+        def inference(inference_input):
+            texts.append(inference_input.pop("query"))
+            return {"output": b""}
+
+        mock_model_client.inference.side_effect = inference
+        tts._warmup()
+        assert len(texts) == 2
+        assert texts[0] == texts[1]
+
 
 def _wav(seconds=0.01, rate=24000):
     """A short silent WAV, as a model gives for a reply."""
@@ -551,6 +565,19 @@ class TestTTSPlayback:
             speaker.custom_on_deactivate()
         assert self._signals(speaker)[-1] == (VoiceSignal.AGENT_STOPPED, 7, False)
         speaker.destroy_publisher.assert_called_once()
+
+    def test_a_reply_is_spoken_when_the_client_takes_the_text_out_of_its_input(
+        self, speaker, pyaudio, mock_model_client
+    ):
+        def inference(inference_input):
+            inference_input.pop("query")
+            return {"output": _wav()}
+
+        mock_model_client.inference.side_effect = inference
+        self._receive(speaker, "Hello.", turn_id=7)
+        assert _wait_for(lambda: len(self._signals(speaker)) == 2)
+        assert self._played(pyaudio) == 1
+        assert self._spoken(speaker) == "Hello."
 
     def test_a_reply_spoken_to_its_end_signals_its_whole_text(
         self, speaker, mock_model_client

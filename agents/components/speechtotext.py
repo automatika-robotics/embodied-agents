@@ -779,7 +779,7 @@ class SpeechToText(ModelComponent):
 
         # Run inference once to warm up and once to measure time
         if self.model_client:
-            self.model_client.inference(inference_input)
+            self.model_client.inference({**inference_input})
         elif hasattr(self, "local_model"):
             self.local_model(inference_input)
 
