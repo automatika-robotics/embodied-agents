@@ -13,7 +13,7 @@ Adding a new modality touches these files:
 | ROS message | `msg/YourType.msg`, `CMakeLists.txt` | Message definition, build registration |
 | Callback | `agents/callbacks.py` | Deserialization from ROS to Python |
 | SupportedType | `agents/ros.py` | Type wrapper, convert method, registration |
-| UI (optional) | `agents/ui_elements.py` | Visualization rendering |
+| UI (optional) | `agents/ui.py` | Visualization rendering |
 | Config | `agents/config.py` | Component configuration class |
 | Component | `agents/components/your_component.py` | Processing logic |
 | Component registration | `agents/components/__init__.py` | Export |
@@ -175,7 +175,7 @@ See `RGBD` in `agents/ros.py` for a real example of this pattern.
 
 ## Step 4: Add UI Visualization (Optional)
 
-If your modality has meaningful visual output, register a UI element in `agents/ui_elements.py`:
+If your modality has meaningful visual output, register a UI element in `agents/ui.py`:
 
 ```python
 from .ros import HapticReading
@@ -394,4 +394,4 @@ When adding a new modality, verify:
 - [ ] Config class in `agents/config.py` with `_get_inference_params()`
 - [ ] Component in `agents/components/` with all abstract methods implemented
 - [ ] Component exported in `agents/components/__init__.py`
-- [ ] UI element registered in `agents/ui_elements.py` (if applicable)
+- [ ] UI element registered in `agents/ui.py` (if applicable)

@@ -33,6 +33,13 @@ class TestLLMConfig:
         c = LLMConfig(history_size=1)
         assert c.history_size == 1
 
+    def test_replies_are_prepared_at_a_pause_by_default(self):
+        assert LLMConfig().interim_generation
+        config = LLMConfig(stream=True, interim_generation=False)
+        # Multiprocess launch path: config survives a JSON round trip
+        rebuilt = LLMConfig(**json.loads(config.to_json()))
+        assert not rebuilt.interim_generation
+
     def test_session_history_is_not_negative(self):
         from agents.config import CortexConfig
 
@@ -169,19 +176,15 @@ class TestSTTConfig:
         assert not hasattr(c, "melspectrogram_model_path")
         assert not hasattr(c, "embedding_model_path")
 
+    def test_the_words_so_far_are_sent_at_a_short_pause_by_default(self):
+        c = SpeechToTextConfig()
+        assert c.interim_transcripts is True
+        assert c.pause_duration_ms == 96
+        assert c.enable_turn_detection is False
+
     def test_wakeword_requires_vad(self):
         with pytest.raises(ValueError):
             SpeechToTextConfig(enable_wakeword=True)
-
-    def test_stream_requires_vad(self):
-        with pytest.raises(ValueError):
-            SpeechToTextConfig(stream=True)
-
-    def test_stream_with_local_ok(self):
-        """Local model + stream is accepted at config time; stream is
-        disabled at runtime by _deploy_local_model."""
-        c = SpeechToTextConfig(stream=True, enable_vad=True, enable_local_model=True)
-        assert c.stream is True  # will be overridden at deploy time
 
     def test_vad_threshold_range(self):
         with pytest.raises(ValueError):
@@ -189,18 +192,32 @@ class TestSTTConfig:
         with pytest.raises(ValueError):
             SpeechToTextConfig(vad_threshold=-0.1)
 
-    def test_min_chunk_gt_500(self):
-        with pytest.raises(ValueError):
-            SpeechToTextConfig(min_chunk_size=500)
-
     def test_post_init_privates(self):
-        c = SpeechToTextConfig(stream=False, enable_vad=False)
-        assert c._word_timestamps is False
+        c = SpeechToTextConfig(enable_vad=False)
         assert c._vad_filter is True
 
-        c2 = SpeechToTextConfig(stream=True, enable_vad=True)
-        assert c2._word_timestamps is True
+        c2 = SpeechToTextConfig(enable_vad=True)
         assert c2._vad_filter is False
+
+    def test_speaker_recognition_defaults(self):
+        c = SpeechToTextConfig()
+        assert c.enable_speaker_recognition is False
+        assert c.speakers == {}
+        assert c.speakers_file is None
+        assert c.ignore_unknown_speakers is False
+        assert c.device_speaker == "cpu"
+        # a model file, pinned to the bytes it was checked against
+        model, _, pin = c.speaker_model_path.partition("#")
+        assert model.endswith(".onnx") and pin.startswith("sha256=")
+        with pytest.raises(ValueError):
+            SpeechToTextConfig(speaker_threshold=1.5)
+
+    def test_speakers_round_trip(self):
+        speakers = {"ana": "ana.wav", "ben": ["ben_1.wav", "ben_2.wav"]}
+        config = SpeechToTextConfig(enable_speaker_recognition=True, speakers=speakers)
+        rebuilt = SpeechToTextConfig()
+        rebuilt.from_json(config.to_json())
+        assert rebuilt.speakers == speakers
 
 
 class TestTTSConfig:
@@ -221,8 +238,11 @@ class TestTTSConfig:
         assert c.stream is False
 
     def test_local_model_defaults(self):
+        from agents.utils.local_models import default_local_model
+
         c = TextToSpeechConfig()
-        assert "pocket-tts" in c.local_model_path
+        assert c.local_model_path is None
+        assert "pocket-tts" in default_local_model("tts", "cpu", "test")
         assert c.speaker_id == 0
         assert c.local_model_options == {}
 
@@ -242,23 +262,13 @@ class TestTTSConfig:
             "length_scale": 1.2,
         }
 
-    def test_stream_to_ip_without_play_raises(self):
-        with pytest.raises(ValueError):
-            TextToSpeechConfig(stream_to_ip="192.168.1.1", stream_to_port=1234)
-
-    def test_stream_to_ip_without_port_raises(self):
-        with pytest.raises(ValueError):
-            TextToSpeechConfig(stream_to_ip="192.168.1.1", play_on_device=True)
-
-    def test_stream_to_port_without_ip_raises(self):
-        with pytest.raises(ValueError):
-            TextToSpeechConfig(stream_to_port=1234, play_on_device=True)
-
 
 class TestRouterConfig:
     def test_construction(self):
         c = SemanticRouterConfig(router_name="test_router")
         assert c.router_name == "test_router"
+        # A text at a pause is routed too, unless it is turned off
+        assert c.interim_routing is True
 
     def test_distance_func_options(self):
         for func in ["l2", "ip", "cosine"]:
@@ -361,8 +371,14 @@ class TestVLMLocalModelDefaults:
     def test_default_is_qwen3_vl(self):
         from agents.config import MLLMConfig
 
+        from agents.utils.local_models import default_local_model
+
         c = MLLMConfig()
-        assert c.local_model_path == "ggml-org/Qwen3-VL-2B-Instruct-GGUF"
+        assert c.local_model_path is None
+        assert (
+            default_local_model("vlm", c.device_local_model, "test")
+            == "ggml-org/Qwen3-VL-2B-Instruct-GGUF"
+        )
         assert c.local_model_options == {}
 
 

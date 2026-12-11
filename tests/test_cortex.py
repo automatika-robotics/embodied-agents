@@ -53,7 +53,7 @@ def _registry(*entries):
     return registry
 
 
-def _method(owner, name, described=True, phase=None):
+def _method(owner, name, described=True, phase=None, fallback=False):
     """A component method entry, described the way the decorator stores it"""
     schema = None
     if described:
@@ -77,6 +77,7 @@ def _method(owner, name, described=True, phase=None):
         name=name,
         kind=COMPONENT_METHOD,
         schema=schema,
+        fallback=fallback,
     )
     return entry, None
 
@@ -431,6 +432,108 @@ class TestCortexPlanning:
         mock_model_client.inference.assert_called_once()  # the first task only
         assert [m["role"] for m in comp._session.request()] == ["system"]
 
+    def _task_with_a_step(self, comp, mock_model_client, closing, results=None):
+        """Run a task of one step, after which the planner writes `closing`"""
+        mock_model_client.inference.side_effect = [
+            mock_model_client.inference.return_value,
+            closing,
+        ]
+        results = results or [
+            {"step": 0, "action": "set_led", "result": "LED set to green"}
+        ]
+        comp._execute_plan = MagicMock(return_value=(results, False))
+        comp._publish = MagicMock()
+        handle = MagicMock(is_active=True)
+        handle.request.task = "light up"
+        return comp.main_action_callback(handle)
+
+    def test_the_closing_text_of_a_task_is_published_and_remembered(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_closing_text", 3)
+
+        result = self._task_with_a_step(
+            comp, mock_model_client, {"output": "The light is green now."}
+        )
+
+        assert result.success is True
+        comp._publish.assert_called_once_with(
+            result={"output": "The light is green now."}
+        )
+        assert comp._session.request()[-1] == {
+            "role": "assistant",
+            "content": "The light is green now.",
+        }
+
+    def test_without_a_closing_text_the_record_ends_with_the_results(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_no_closing_text", 3)
+
+        result = self._task_with_a_step(comp, mock_model_client, {"output": ""})
+
+        assert result.success is True
+        comp._publish.assert_not_called()
+        # not with the feedback line, which the planner would repeat later
+        assert comp._session.request()[-1] == {
+            "role": "tool",
+            "tool_call_id": "done_0",
+            "content": "LED set to green",
+        }
+
+    def test_the_closing_text_after_a_say_can_be_skipped(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_skip_after_say", 3)
+        said = [{"step": 0, "action": "voice-say", "result": "Text sent to speech"}]
+        closing = {"output": "I said good morning."}
+
+        self._task_with_a_step(comp, mock_model_client, closing, said)
+        comp._publish.assert_called_once_with(result={"output": closing["output"]})
+
+        comp.config.skip_output_after_speaking_action = True
+        self._task_with_a_step(comp, mock_model_client, closing, said)
+        comp._publish.assert_not_called()
+        # it is remembered all the same
+        assert comp._session.request()[-1]["content"] == closing["output"]
+
+    def test_a_say_that_did_not_run_does_not_hold_the_closing_text_back(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_closing_no_say", 3)
+        comp.config.skip_output_after_speaking_action = True
+        results = [
+            {"step": 0, "action": "set_led", "result": "Error: no LED", "failed": True},
+            {
+                "step": 1,
+                "action": "voice-say",
+                "result": "NOT RUN: an earlier step failed",
+            },
+        ]
+
+        self._task_with_a_step(
+            comp, mock_model_client, {"output": "The light did not respond."}, results
+        )
+
+        comp._publish.assert_called_once_with(
+            result={"output": "The light did not respond."}
+        )
+
+    def test_the_closing_text_of_an_earlier_task_is_not_used_again(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._planner(mock_model_client, "test_cortex_stale_closing", 3)
+        self._task_with_a_step(
+            comp, mock_model_client, {"output": "The light is green now."}
+        )
+        comp._publish.reset_mock()
+
+        # the planner cannot be reached when the next task's step has run
+        self._task_with_a_step(comp, mock_model_client, None)
+
+        comp._publish.assert_not_called()
+        assert comp._session.request()[-1]["role"] == "tool"
+
     def test_plan_task_no_tool_calls_returns_none(self, rclpy_init, mock_model_client):
         mock_model_client.inference.return_value = {
             "output": "I don't need to do anything.",
@@ -558,6 +661,7 @@ class TestCortexConfirmation:
             ("skip_step", "SKIP"),
             ("abort_plan", "ABORT"),
             ("continue_executing", "CONTINUE"),
+            ("finish_plan", "DONE"),
         ],
     )
     def test_a_decision_is_a_tool_call(
@@ -642,9 +746,99 @@ class TestCortexConfirmation:
 
         tools, message = self._offered(mock_model_client)
         assert decision == "CONTINUE"
-        assert tools[:2] == ["abort_plan", "continue_executing"]
+        assert tools[:3] == ["abort_plan", "continue_executing", "finish_plan"]
         assert "execute_step" not in tools and "skip_step" not in tools
         assert "All the steps of the plan have been run" in message
+        assert "finish_plan when the task is done" in message
+
+
+class TestWaitingAfterTheLastStep:
+    """After the last step of a plan, the actions it started without waiting
+    for them are waited for, and the LLM is asked at every check"""
+
+    def _cortex(self, mock_model_client, name, replies):
+        """A Cortex with one action still running, and the confirmation's
+        replies, each a decision and whether the action has ended by then"""
+        comp = _make_cortex([], mock_model_client, name)
+        mock_component_internals(comp)
+        comp.config.monitoring_interval = 0.01
+        comp._active_action_clients = {"send_goal_to_nav": MagicMock()}
+        replies = iter(replies)
+
+        def confirm(*_):
+            decision, ended = next(replies)
+            if ended:
+                comp._active_action_clients.clear()
+            return decision, None
+
+        comp._confirm_step = MagicMock(side_effect=confirm)
+        return comp
+
+    @staticmethod
+    def _wait(comp, handle=None, step_index=1):
+        plan = [_step("send_goal_to_nav", wait_to_finish=False)]
+        return comp._wait_for_active_clients(
+            handle or _Handle(), MagicMock(), plan, [], step_index, "Post"
+        )
+
+    def test_a_reply_that_is_no_decision_keeps_waiting(
+        self, rclpy_init, mock_model_client
+    ):
+        replies = [("UNUSABLE", False), ("UNUSABLE", False), ("UNUSABLE", True)]
+        comp = self._cortex(mock_model_client, "test_cortex_post_unusable", replies)
+
+        decision, _ = self._wait(comp)
+
+        assert decision != "ABORT"
+        assert comp._confirm_step.call_count == 3
+
+    def test_the_wait_ends_when_nothing_runs_any_more(
+        self, rclpy_init, mock_model_client
+    ):
+        """Also when the LLM goes on asking for it"""
+        replies = [("CONTINUE", False), ("CONTINUE", True), ("CONTINUE", True)]
+        comp = self._cortex(mock_model_client, "test_cortex_post_ended", replies)
+
+        self._wait(comp)
+
+        assert comp._confirm_step.call_count == 2
+
+    @pytest.mark.parametrize("decision", ["DONE", "ABORT"])
+    def test_finishing_or_aborting_the_plan_ends_the_wait(
+        self, rclpy_init, mock_model_client, decision
+    ):
+        comp = self._cortex(
+            mock_model_client,
+            f"test_cortex_post_{decision.lower()}",
+            [(decision, False)],
+        )
+
+        assert self._wait(comp) == (decision, None)
+        assert comp._confirm_step.call_count == 1
+
+    def test_before_a_step_a_reply_that_is_no_decision_does_not_wait(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(
+            mock_model_client, "test_cortex_step_unusable", [("UNUSABLE", False)]
+        )
+
+        assert self._wait(comp, step_index=0) == ("UNUSABLE", None)
+        assert comp._confirm_step.call_count == 1
+
+    def test_a_cancelled_task_does_not_wait_for_the_next_check(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(
+            mock_model_client, "test_cortex_post_cancel", [("CONTINUE", False)] * 5
+        )
+        comp.config.monitoring_interval = 30
+        started = time.monotonic()
+
+        decision, _ = self._wait(comp, _Handle(cancel_after=2))
+
+        assert decision == "ABORT"
+        assert time.monotonic() - started < 5
 
 
 class TestGatedSteps:
@@ -678,6 +872,21 @@ class TestGatedSteps:
         ]
         assert [bool(r["failed"]) for r in results] == [False, True, False]
         assert comp._execute_action_step.call_count == 2
+
+    def test_a_task_cancelled_during_the_confirmation_does_not_run_the_step(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(
+            mock_model_client, "test_cortex_gated_cancelled", [("EXECUTE", None)]
+        )
+        # not cancelled when the step is reached, cancelled once it is confirmed
+        handle = _Handle(cancel_after=1)
+
+        results, aborted = comp._execute_plan([_step("nav-go")], handle, MagicMock())
+
+        assert aborted and results == []
+        comp._execute_action_step.assert_not_called()
+        handle.canceled.assert_called_once()
 
     def test_a_step_without_a_decision_is_not_run(self, rclpy_init, mock_model_client):
         comp = self._cortex(
@@ -1025,7 +1234,10 @@ class TestCortexSensorDescriptions:
         comp.set_sensor_descriptions([])
 
         assert comp._sensors_description == ""
-        assert comp._effective_planning_prompt == comp._PLANNING_PROMPT
+        assert (
+            comp._effective_planning_prompt
+            == comp._PLANNING_PROMPT + comp._CLOSING_PROMPT
+        )
 
 
 def _make_mock_plugin_with_describe(
@@ -1144,6 +1356,28 @@ class TestCortexRobotDescription:
         assert comp._PLANNING_PROMPT in prompt
         assert "Robot Identity" in prompt
         assert "Memory Guidance" in prompt
+        # how a task is closed stays the end of the prompt
+        assert prompt.endswith(comp._CLOSING_PROMPT)
+
+    def test_the_recipes_instructions_are_added_to_the_prompt(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = Cortex(
+            outputs=[Topic(name="out", msg_type="String")],
+            actions=[],
+            model_client=mock_model_client,
+            config=CortexConfig(instructions="The tasks are spoken by a person."),
+            component_name="test_cortex_instructions",
+        )
+        mock_component_internals(comp)
+
+        comp._compose_planning_prompt()
+
+        assert comp._effective_planning_prompt == (
+            comp._PLANNING_PROMPT
+            + "\n\nThe tasks are spoken by a person."
+            + comp._CLOSING_PROMPT
+        )
 
 
 class TestStandingInForTheMonitor:
@@ -1715,6 +1949,43 @@ class TestCompilingPlans:
         handle.canceled.assert_called_once()
         assert results[1]["result"].startswith("NOT RUN: the routine was aborted")
         assert comp.get_routines() == []
+
+    def test_a_cancelled_task_does_not_wait_for_the_next_check(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(mock_model_client, "test_cortex_compile_cancel_wait")
+        comp.config.monitoring_interval = 30
+        self._picture_taken(comp)
+        handle = _Handle(cancel_after=2)
+        started = time.monotonic()
+        plan = [
+            _step("vision-take_picture", topic_name="/cam"),
+            _step("wait", duration=30),
+        ]
+
+        _, aborted = comp._execute_plan(plan, handle, MagicMock())
+
+        assert aborted
+        assert time.monotonic() - started < 5
+        handle.canceled.assert_called_once()
+
+    def test_the_end_of_a_routine_does_not_wait_for_the_next_check(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = self._cortex(mock_model_client, "test_cortex_compile_end_wait")
+        comp.config.monitoring_interval = 30
+        self._picture_taken(comp)
+        started = time.monotonic()
+        plan = [
+            _step("vision-take_picture", topic_name="/cam"),
+            _step("wait", duration=0.3),
+        ]
+
+        results, aborted = comp._execute_plan(plan, _Handle(), MagicMock())
+
+        assert not aborted
+        assert time.monotonic() - started < 5
+        assert results[1]["result"].startswith("Waited")
 
     def test_a_run_that_cannot_be_built_runs_step_by_step(
         self, rclpy_init, mock_model_client
@@ -2323,6 +2594,21 @@ class TestToolsFromTheRegistry:
         )
 
         assert comp._tool_refs == {"vision-track": "vision/track"}
+
+    def test_the_fallbacks_of_a_component_are_not_offered(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = _make_cortex([], mock_model_client, "test_cortex_registry_fallbacks")
+
+        self._register(
+            comp,
+            _method("assistant", "fallback_to_local", fallback=True),
+            _method("assistant", "change_model_client"),
+        )
+
+        assert comp._tool_refs == {
+            "assistant-change_model_client": "assistant/change_model_client"
+        }
 
     def test_an_action_server_is_a_goal_tool(self, rclpy_init, mock_model_client):
         comp = _make_cortex([], mock_model_client, "test_cortex_registry_server")

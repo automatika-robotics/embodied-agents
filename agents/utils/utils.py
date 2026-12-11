@@ -418,11 +418,13 @@ def decode_json_values(arguments: Dict) -> Dict:
 
 
 class VADStatus(Enum):
-    """VAD Status for start and end of detected speech"""
+    """VAD Status for start and end of detected speech, and the pauses in it"""
 
     START = 0
     ONGOING = 1
     END = 2
+    PAUSE = 3
+    RESUME = 4
 
 
 def download(url: str, destination: Path, desc: str, timeout: float = 60) -> None:
@@ -475,26 +477,50 @@ def download(url: str, destination: Path, desc: str, timeout: float = 60) -> Non
 
 
 def load_model(model_name: str, model_path: str) -> str:
-    """Model download utility function"""
+    """Give the path of a single-file model, downloading it when it is a URL.
+    Each URL is cached in a file of its own.
+
+    :param model_name: Local cache name for the model
+    :type model_name: str
+    :param model_path: URL of the model file, pinned or not as `download` takes
+        it, or a path to an existing model file, which is returned as-is
+    :type model_path: str
+    :raises FileNotFoundError: If it is neither a URL nor an existing file
+    :returns: Path to the model file
+    :rtype: str
+    """
     from platformdirs import user_cache_dir
 
-    cachedir = user_cache_dir("ros_agents")
-    model_full_path = Path(cachedir) / Path("models") / Path(f"{model_name}.onnx")
-
-    # create cache dir
-    model_full_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # return if a file path is provided
+    # Use a local model file directly
     if Path(model_path).exists():
         return str(model_path)
+    address = urlparse(model_path)
+    if address.scheme not in ("http", "https"):
+        raise FileNotFoundError(
+            f"The '{model_name}' model is neither a URL nor an existing file: "
+            f"{model_path}"
+        )
 
-    # check for cached model
-    elif model_full_path.is_file():
-        return str(model_full_path)
+    # Cache each URL in a file of its own, named after the URL and its pin
+    key = hashlib.sha256(model_path.encode()).hexdigest()[:8]
+    models_dir = Path(user_cache_dir("ros_agents")) / "models"
+    model_file = models_dir / model_name / f"{key}_{Path(address.path).name}"
+    if model_file.is_file():
+        return str(model_file)
 
-    # otherwise the model path is a url
-    download(model_path, model_full_path, model_name, timeout=20)
-    return str(model_full_path)
+    # Use the file an earlier version cached under the name alone
+    old_file = models_dir / f"{model_name}.onnx"
+    if (
+        address.fragment.startswith("sha256=")
+        and old_file.is_file()
+        and hashlib.sha256(old_file.read_bytes()).hexdigest()
+        == address.fragment[len("sha256=") :]
+    ):
+        return str(old_file)
+
+    model_file.parent.mkdir(parents=True, exist_ok=True)
+    download(model_path, model_file, model_name, timeout=20)
+    return str(model_file)
 
 
 def load_model_archive(model_name: str, url: str) -> str:

@@ -7,8 +7,10 @@ import numpy as np
 from unittest.mock import MagicMock
 
 from agents.config import MLLMConfig
-from agents.ros import Topic, Image
+from agents.ros import Topic, Image, StreamingString
 from agents.components.mllm import MLLM
+from agents.utils import get_prompt_template
+from std_msgs.msg import String as ROSString
 from tests.conftest import mock_component_internals
 from tests.test_vision import _SyntheticCamera, _callback, _image, _warnings
 
@@ -374,8 +376,95 @@ class TestMLLMChatReset:
         mllm.callbacks = {}
 
         mllm._task = None  # set at configure
-        mllm._execution_step(topic=trigger)
+        mllm._execution_step(topic=trigger, msg=ROSString(data="chat reset"))
         assert mllm.history.request() == [system]
+
+    def test_with_a_task_the_phrase_is_read_without_the_template_of_the_topic(
+        self, mllm
+    ):
+        mllm.config.chat_history = True
+        mllm.history.add_turn("old")
+        mllm.history.add_reply("fine")
+        trigger = Topic(name="text_in", msg_type="StreamingString")
+        callback = trigger.msg_type.callback(trigger)
+        callback._template = get_prompt_template("{{ speaker }} says: {{ text_in }}")
+        callback.callback(StreamingString.convert("chat reset", speaker="ana"))
+        mllm.trig_callbacks = {"text_in": callback}
+        mllm.callbacks = {}
+
+        mllm._task = "general"
+        mllm._execution_step(topic=trigger, msg=callback.msg)
+        assert mllm.history.request() == []
+
+
+class TestMLLMStreamedQuery:
+    """The question arrives on a `StreamingString` topic, whole or in pieces"""
+
+    @pytest.fixture
+    def receive(self, mllm):
+        topic = Topic(name="text_in", msg_type="StreamingString")
+        callback = topic.msg_type.callback(topic)
+        _see(mllm, None)  # a frame on the image topic
+        mllm.trig_callbacks = {"text_in": callback}
+
+        def receive(text, **streaming):
+            callback.callback(StreamingString.convert(text, **streaming))
+            mllm._execution_step(topic=topic, msg=callback.msg)
+
+        return receive
+
+    def test_a_streaming_string_topic_can_be_the_query(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = MLLM(
+            inputs=[
+                Topic(name="text_in", msg_type="StreamingString"),
+                Topic(name="img_in", msg_type="Image"),
+            ],
+            outputs=[Topic(name="out", msg_type="String")],
+            model_client=mock_model_client,
+            config=MLLMConfig(),
+            component_name="test_mllm_streamed_query",
+        )
+        assert "text_in" in comp.callbacks
+
+    def test_a_streamed_question_is_asked_once_at_its_end(
+        self, mllm, receive, mock_model_client
+    ):
+        mllm._task = None  # set at configure
+        receive("What do", stream=True, done=False)
+        mock_model_client.inference.assert_not_called()
+        receive(" you see?", stream=True, done=True)
+        mock_model_client.inference.assert_called_once()
+        request = mock_model_client.inference.call_args.args[0]
+        assert request["query"][-1]["content"] == "What do you see?"
+
+    def test_the_answer_carries_the_turn_of_the_question(self, mllm, receive):
+        mllm._task = None  # set at configure
+        receive("What do you see?", turn_id=7)
+        assert mllm.publishers_dict["out"].publish.call_args.kwargs["turn_id"] == 7
+
+    def test_a_reply_is_prepared_on_an_interim_question(
+        self, mllm, receive, mock_model_client
+    ):
+        mllm._task = None  # set at configure
+        mllm.config.stream = True
+        mllm.config.interim_generation = True
+        mock_model_client.inference.return_value = {"output": iter(["A desk", "."])}
+        receive("What do you see?", done=False, turn_id=7)
+        mock_model_client.inference.assert_called_once()
+        mllm.publishers_dict["out"].publish.assert_not_called()
+        receive("What do you see?", turn_id=7)
+        mock_model_client.inference.assert_called_once()
+        pieces = mllm.publishers_dict["out"].publish.call_args_list
+        assert [piece.args[0] for piece in pieces] == ["A desk.", ""]
+
+    def test_a_task_waits_for_the_end_of_a_streamed_question(
+        self, mllm, receive, mock_model_client
+    ):
+        mllm._task = "pointing"
+        receive("the red", stream=True, done=False)
+        mock_model_client.inference.assert_not_called()
 
 
 class TestMLLMSetTask:
@@ -490,6 +579,24 @@ class TestTextAboutAPicture:
         describer._execution_step(topic=Topic(name="text_in", msg_type="String"))
         _, kwargs = describer.publishers_dict["reply"].publish.call_args
         assert kwargs["stamp"] == picture.header.stamp
+
+    def test_the_reply_carries_the_turn_of_the_question(
+        self, describer, mock_model_client
+    ):
+        mock_model_client.inference.return_value = {"output": "a cup on the table"}
+        trig = MagicMock()
+        trig.get_output.return_value = "what do you see"
+        describer.trig_callbacks = {"text_in": trig}
+        picture = _image("cam")
+        describer.callbacks = {
+            "img_in": _callback(picture, output=np.zeros((2, 2, 3)), name="img_in")
+        }
+        describer._execution_step(
+            topic=Topic(name="text_in", msg_type="StreamingString"),
+            msg=StreamingString.convert("what do you see", turn_id=7),
+        )
+        _, kwargs = describer.publishers_dict["reply"].publish.call_args
+        assert kwargs["turn_id"] == 7
 
     def test_several_pictures_leave_the_stamp_to_the_publisher(
         self, describer, mock_model_client

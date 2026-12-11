@@ -28,6 +28,7 @@ from ..ros import (
     component_action,
 )
 from ..utils import validate_func_args, get_stamp
+from ..utils.local_models import default_local_model
 from ..utils.perception3d import resolve_lift_camera
 from .depth_lift import DepthLiftMixin
 from .llm import LLM
@@ -111,7 +112,7 @@ class MLLM(DepthLiftMixin, LLM):
         **kwargs,
     ):
         self.allowed_inputs = {
-            "Required": [String, [Image, RGBD]],
+            "Required": [[String, StreamingString], [Image, RGBD]],
             "Optional": [
                 DetectionsMultiSource,
                 Detections,
@@ -241,7 +242,12 @@ class MLLM(DepthLiftMixin, LLM):
         from ..utils.local_vlm import LocalVLM
 
         self.local_model = LocalVLM(
-            model_path=self.config.local_model_path,
+            model_path=self.config.local_model_path
+            or default_local_model(
+                "vlm",
+                self.config.device_local_model,
+                logger_name=self.node_name,
+            ),
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
             model_options=self.config.local_model_options,
@@ -270,13 +276,13 @@ class MLLM(DepthLiftMixin, LLM):
         for i in self.callbacks.values():
             if (
                 i.input_topic.name in self._aux_inputs
-                or (item := i.get_output()) is None
+                or (item := i.get_output(whole=True)) is None
             ):
                 continue
             msg = i.msg
             msg_type = i.input_topic.msg_type
             # set trigger equal to a topic with type String if trigger not found
-            if msg_type == String:
+            if msg_type in (String, StreamingString):
                 query = query or item
                 context[i.input_topic.name] = item
             elif msg_type in [DetectionsMultiSource, Detections, Detections3D]:
@@ -615,10 +621,11 @@ class MLLM(DepthLiftMixin, LLM):
         return frames[0]
 
     def _publish_task_specific_outputs(
-        self, result: MutableMapping
+        self, result: MutableMapping, turn_id: int = 0
     ) -> Tuple[List[str], Optional[Dict]]:
         """Publish outputs based on task type.
 
+        :param turn_id: Turn of the text being answered, 0 when there is none
         :returns: (names of the topics published on, the lifted 3D fields
             when the 3D lift ran, else None)
         """
@@ -630,7 +637,9 @@ class MLLM(DepthLiftMixin, LLM):
             result["output"] = self._strip_think_tokens(result["output"])
             self.history.add_reply(result["output"])
             for pub_name in self._string_publishers:
-                self.publishers_dict[pub_name].publish(**result, stamp=stamp)
+                self.publishers_dict[pub_name].publish(
+                    **result, stamp=stamp, turn_id=turn_id
+                )
                 published.append(pub_name)
         elif self._task in ("pointing", "trajectory"):
             for pub_name in self._poi_publishers:
@@ -730,12 +739,25 @@ class MLLM(DepthLiftMixin, LLM):
             super()._execution_step(*args, **kwargs)
             return
 
+        # Do not process text that is still being streamed
+        msg = kwargs.get("msg")
+        if not getattr(msg, "done", True):
+            return
+
         # If a task has been specified then handle it here
         if self.run_type is ComponentRunType.EVENT and (trigger := kwargs.get("topic")):
             if not trigger:
                 return
             self.get_logger().debug(f"Received trigger on topic {trigger.name}")
-            if self._should_reset_chat(self.trig_callbacks[trigger.name].get_output()):
+            # The reset phrase is matched with the text as it arrived
+            said = (
+                self.trig_callbacks[trigger.name].get_output(
+                    whole=True, templated=False
+                )
+                if trigger.msg_type is StreamingString
+                else getattr(msg, "data", None)
+            )
+            if self._should_reset_chat(said):
                 self.history.reset()
                 self.get_logger().debug("Chat history reset by the reset phrase")
                 return
@@ -759,7 +781,9 @@ class MLLM(DepthLiftMixin, LLM):
 
             # Publish results to output topics in accordance with the tasks
             if result:
-                self._publish_task_specific_outputs(result)
+                self._publish_task_specific_outputs(
+                    result, turn_id=getattr(msg, "turn_id", 0)
+                )
                 if result.get("thinking"):
                     self.get_logger().info(f"<think>{result['thinking']}</think>")
 

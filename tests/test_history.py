@@ -72,6 +72,42 @@ class TestRequest:
             "user",
         ]
 
+    def test_setting_the_reply_changes_what_the_assistant_said_last(self):
+        history = ChatHistory()
+        history.set_reply("with no turn it is let go")
+        history.add_turn("go to the kitchen")
+        history.set_reply("On my")  # no reply yet, it is added
+        history.add_tool_result("c1", "arrived")
+        history.add_reply("I am in the kitchen now.")
+        history.set_reply("I am in")
+
+        assert [reply["content"] for reply in history.current.replies] == [
+            "On my",
+            "arrived",
+            "I am in",
+        ]
+
+    def test_setting_the_reply_of_an_earlier_turn_by_its_id(self):
+        history = ChatHistory()
+        history.add_turn("tell me a story", turn_id=7)
+        history.add_reply("One. Two.")
+        history.add_turn("is it long", turn_id=8)
+        history.add_reply("Yes.")
+        history.set_reply("One.", turn_id=7)
+        history.set_reply("a turn that is not there is let go", turn_id=5)
+
+        assert [turn.replies[0]["content"] for turn in history.turns] == [
+            "One.",
+            "Yes.",
+        ]
+
+    def test_a_turn_of_the_user_answered_anew_replaces_the_earlier_one(self):
+        history = ChatHistory()
+        history.add_turn("what time", turn_id=7)
+        history.add_reply("Soon.")
+        history.add_turn("what time is it", turn_id=7)
+        assert [turn.utterance for turn in history.turns] == ["what time is it"]
+
     def test_reset_keeps_the_system_prompt(self):
         history = conversation(2, system="sys")
         history.reset()

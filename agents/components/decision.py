@@ -339,6 +339,9 @@ class DecisionComponent(ModelComponent):
     def _execution_step(self, *args, **kwargs):
         """Ask all the questions about the current inputs and publish each
         answer on its question's topic"""
+        # Do not process text that is still being streamed
+        if not getattr(kwargs.get("msg"), "done", True):
+            return
         if not self.config._questions:
             self.log_once("no_questions", "No standing questions to ask", level="debug")
             return

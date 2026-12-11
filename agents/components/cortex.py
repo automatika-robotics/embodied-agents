@@ -50,6 +50,7 @@ from ..utils import (
     validate_func_args,
 )
 from ..utils.actions import goal_type_to_json_properties
+from ..utils.local_models import default_local_model
 from ..utils.scratch import CONDITION_FACTORY_SIGNATURE, KINDS, Scratchpad
 from .model_component import ModelComponent
 
@@ -82,7 +83,7 @@ class Cortex(ModelComponent, Monitor):
     :param actions: The action palette -- a list of Action objects with
         descriptions, representing the actions available to the planner.
     :type actions: list[Action]
-    :param output: Output topic for publishing results for tasks where an action is not required or a plan is not generated.
+    :param output: Output topic for the planner's text. Its answer to a task that needs no steps, and its closing sentence on how a task with steps went.
     :type output: Topic
     :param model_client: The model client for LLM inference.
         Optional if ``enable_local_model`` is set to True in the config.
@@ -149,6 +150,13 @@ class Cortex(ModelComponent, Monitor):
         "is reported to you as it runs."
     )
 
+    # The end of the planning prompt, after every addendum
+    _CLOSING_PROMPT = (
+        "\n\nWhen the steps of a task have run, or a step has failed and you "
+        "cannot go on, respond with one short sentence that tells what happened: "
+        "that it is done, or that it could not be done and why."
+    )
+
     _CONFIRMATION_PROMPT = (
         "You are monitoring task execution on a robot. Given the original plan "
         "and the results so far, decide what happens with the next action by "
@@ -164,6 +172,8 @@ class Cortex(ModelComponent, Monitor):
         "  abort_plan - abort the entire plan, when it cannot or should not go on\n"
         "  continue_executing - hold the next action while an action started "
         "earlier is still running and should finish first\n"
+        "  finish_plan - only once all the actions of the plan have been run: "
+        "end the task as done although an action is still running\n"
         "Do not respond with text."
     )
 
@@ -183,6 +193,11 @@ class Cortex(ModelComponent, Monitor):
             "CONTINUE",
             "Let the action already running continue executing, and hold the "
             "next action until it has finished.",
+        ),
+        "finish_plan": (
+            "DONE",
+            "End the task as done although an action is still running. The "
+            "actions still running are cancelled.",
         ),
     }
 
@@ -231,7 +246,8 @@ class Cortex(ModelComponent, Monitor):
 
         # Planning-prompt addenda. The effective planning prompt is always
         # _PLANNING_PROMPT + _robot_description + _sensors_description
-        # + _memory_addendum
+        # + _memory_addendum + _events_addendum + the recipe's instructions
+        # + _CLOSING_PROMPT
         self._robot_description = ""  # set by set_robot_description()
         self._sensors_description = ""  # set by set_sensor_descriptions()
         self._memory_addendum = ""  # set by _augment_planning_prompt_for_memory()
@@ -788,6 +804,8 @@ class Cortex(ModelComponent, Monitor):
         for entry in self._action_registry.list():
             # Skip monitors own methods
             if entry.owner in (self.node_name, MONITOR_OWNER):
+                continue
+            if entry.fallback:  # skip fallbacks
                 continue
             # Create tools for component methods, action servers and service requests
             tool = self._tool_from_entry(entry)
@@ -1814,7 +1832,7 @@ class Cortex(ModelComponent, Monitor):
     def _compose_planning_prompt(self) -> None:
         """Rebuild the effective planning prompt from the base prompt plus
         every active addendum (robot identity, attached sensors, memory
-        guidance).
+        guidance) and the recipe's instructions, ended by how a task is closed.
 
         Single source of truth and Idempotent.
         """
@@ -1824,6 +1842,8 @@ class Cortex(ModelComponent, Monitor):
             + self._sensors_description
             + self._memory_addendum
             + self._events_addendum
+            + (f"\n\n{self.config.instructions}" if self.config.instructions else "")
+            + self._CLOSING_PROMPT
         )
         self.config._system_prompt = self._effective_planning_prompt
         self._session.system_prompt = self._effective_planning_prompt
@@ -1885,7 +1905,12 @@ class Cortex(ModelComponent, Monitor):
         from ..utils.local_llm import LocalLLM
 
         self.local_model = LocalLLM(
-            model_path=self.config.local_model_path,
+            model_path=self.config.local_model_path
+            or default_local_model(
+                "llm",
+                self.config.device_local_model,
+                logger_name=self.node_name,
+            ),
             device=self.config.device_local_model,
             ncpu=self.config.ncpu_local_model,
         )
@@ -1986,7 +2011,8 @@ class Cortex(ModelComponent, Monitor):
             )
             for i, result in enumerate(executed_results):
                 self._session.add_tool_result(f"done_{i}", result["result"])
-        self._session.add_reply(outcome)
+        if outcome:
+            self._session.add_reply(outcome)
 
     def _process_planning_calls(
         self,
@@ -2062,6 +2088,8 @@ class Cortex(ModelComponent, Monitor):
         if planning is None:
             planning = self._build_planning_messages(task)
         output = ""
+        # Nothing is left of an earlier call if this one fails
+        self._planning_output = None
         extra_tokens = estimate_tokens(json.dumps(all_tools)) if all_tools else 0
         budget = self._history_budget
 
@@ -2269,8 +2297,8 @@ class Cortex(ModelComponent, Monitor):
             message += (
                 "\n\nAll the steps of the plan have been run. Call "
                 "continue_executing while the actions above should be waited for, "
-                "or abort_plan to abort the task. Otherwise reply that the plan "
-                "is done."
+                "abort_plan to abort the task, or finish_plan when the task is "
+                "done although they are still running."
             )
         return message
 
@@ -2280,11 +2308,14 @@ class Cortex(ModelComponent, Monitor):
         # do not offer execute/skip at the end of the plan
         if step_index >= len(plan):
             offered -= {"execute_step", "skip_step"}
-        # do not offer execute if a tool call with placeholder is required
-        elif self._has_placeholder(
-            self._parse_tool_args(plan[step_index]["function"].get("arguments", {}))
-        ):
-            offered.discard("execute_step")
+        else:
+            # the plan can only be finished at its end
+            offered.discard("finish_plan")
+            # do not offer execute if a tool call with placeholder is required
+            if self._has_placeholder(
+                self._parse_tool_args(plan[step_index]["function"].get("arguments", {}))
+            ):
+                offered.discard("execute_step")
         decisions = [
             {
                 "type": "function",
@@ -2308,14 +2339,14 @@ class Cortex(ModelComponent, Monitor):
         """Ask the LLM what happens with the next planned step.
 
         The LLM answers by calling one tool: a decision (execute_step,
-        skip_step, abort_plan, continue_executing), or an execution tool to run
-        in place of the planned step.
+        skip_step, abort_plan, continue_executing, and finish_plan at the end
+        of the plan), or an execution tool to run in place of the planned step.
 
         :param plan: Full list of planned tool_calls
         :param executed_results: Results of already-executed steps
         :param step_index: Index of the next step to confirm
         :returns: Tuple of (decision, resolved_step) where decision is
-            one of "EXECUTE", "SKIP", "ABORT", "CONTINUE", or "UNUSABLE" when
+            one of "EXECUTE", "SKIP", "ABORT", "CONTINUE", "DONE", or "UNUSABLE" when
             the call failed or made no tool call, and resolved_step is the
             tool_call to run in place of the planned step (or None to run the
             step as planned)
@@ -2363,8 +2394,18 @@ class Cortex(ModelComponent, Monitor):
 
         :returns: Tuple of (decision, resolved_step)
         """
+        # Check whether all the steps of the plan have been run
+        ended = step_index >= len(plan)
         decision, resolved_step = self._confirm_step(plan, executed_results, step_index)
-        while decision == "CONTINUE":
+        while (
+            # After the last step, keep waiting if an action is running and the
+            # model asks to keep waiting or its reply is unusable
+            decision in ("CONTINUE", "UNUSABLE")
+            and (self._active_action_clients or self._active_routines)
+            if ended
+            # For all other steps, wait while told to
+            else decision == "CONTINUE"
+        ):
             if goal_handle.is_cancel_requested:
                 return "ABORT", None
             self._send_feedback(
@@ -2373,7 +2414,10 @@ class Cortex(ModelComponent, Monitor):
                 step_index,
                 f"{label}: waiting for async actions to complete...",
             )
-            time.sleep(self.config.monitoring_interval)
+            # Wait for the next check, unless the task is cancelled meanwhile
+            until = time.monotonic() + self.config.monitoring_interval
+            while time.monotonic() < until and not goal_handle.is_cancel_requested:
+                time.sleep(0.05)
             decision, resolved_step = self._confirm_step(
                 plan, executed_results, step_index
             )
@@ -2655,7 +2699,14 @@ class Cortex(ModelComponent, Monitor):
             if state["step_message"]:
                 text += f": {state['step_message']}"
             self._send_feedback(goal_handle, feedback_msg, plan_step, text)
-            time.sleep(self.config.monitoring_interval)
+            # Wait for the next check, unless the routine ends or the task is cancelled
+            until = time.monotonic() + self.config.monitoring_interval
+            while (
+                time.monotonic() < until
+                and not goal_handle.is_cancel_requested
+                and not RoutineStatus(routine.state["status"]).is_terminal()
+            ):
+                time.sleep(0.05)
 
     @staticmethod
     def _compiled_results(
@@ -2732,6 +2783,9 @@ class Cortex(ModelComponent, Monitor):
             decision, resolved_step = self._wait_for_active_clients(
                 goal_handle, feedback_msg, plan, executed_results, i, label
             )
+            # If a task is cancelled during the confirmation, dont run the step
+            if goal_handle.is_cancel_requested:
+                continue
             self.get_logger().info(f"[{label}] -> {decision}")
 
             if decision == "ABORT":
@@ -3016,7 +3070,11 @@ class Cortex(ModelComponent, Monitor):
             with self._main_goal_lock:
                 self._cancel_all_active_clients()
                 goal_handle.abort()
-        self._remember_task(executed_results, feedback)
+        # NOTE: A task the planner ended itself is remembered by its own closing text.
+        self._remember_task(
+            executed_results,
+            (self._planning_output or "") if voluntarily_stopped else feedback,
+        )
 
     def main_action_callback(self, goal_handle):
         """Action server callback. Iterative plan-execute loop.
@@ -3065,6 +3123,16 @@ class Cortex(ModelComponent, Monitor):
                 if all_executed_results:
                     # We already executed some steps — LLM signalled done
                     voluntarily_stopped = True
+                    # Its closing text tells how the task went
+                    last = all_executed_results[-1]
+                    # skipped when the last step already said something
+                    said = last["action"].endswith("-say") and not last[
+                        "result"
+                    ].startswith(("Error", "NOT RUN", "SKIPPED"))
+                    if self._planning_output and not (
+                        said and self.config.skip_output_after_speaking_action
+                    ):
+                        self._publish(result={"output": self._planning_output})
                     break
                 # First iteration, no plan at all
                 text_output = self._planning_output or ""

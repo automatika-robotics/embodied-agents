@@ -2,7 +2,7 @@
 The following model specification classes are meant to define a comman interface for initialization parameters for ML models across supported model serving platforms.
 """
 
-from typing import Optional, Dict, Any, Literal, List
+from typing import Optional, Dict, Any, Literal, List, Union
 from attrs import Factory, define, field, validators
 from .ros import BaseAttrs, base_validators
 from .utils import build_lerobot_features_from_dataset_info, _LANGUAGE_CODES
@@ -291,6 +291,8 @@ class OllamaModel(LLM):
         a tool-calling component answer much faster, and keeps a thinking model
         from using its whole token budget before it answers.
     :type think: bool, optional
+    :param keep_alive: How long Ollama keeps the model in memory after a request, in seconds or as a duration string such as "10m". A negative value keeps it loaded until the component is deactivated. None leaves it to the setting of the Ollama server. Defaults to -1.
+    :type keep_alive: float or str, optional
     :param options: Optional dictionary to configure generation behavior. Options that conflict with component config options such as (num_predict and temperature) will be overridden if set in component config. Only the following keys with their specified value types are allowed. For details check [Ollama api documentation](https://github.com/ollama/ollama/blob/main/docs/api.md#generate-request-with-options):
         - num_keep: int
         - seed: int
@@ -327,6 +329,7 @@ class OllamaModel(LLM):
     checkpoint: str = field(default="llama3.2:3b")
     port: Optional[int] = field(default=11434)
     think: Optional[bool] = field(default=None)
+    keep_alive: Optional[Union[float, str]] = field(default=-1)
     options: Optional[Dict[str, Any]] = field(default=None)
 
     @options.validator
@@ -377,6 +380,7 @@ class OllamaModel(LLM):
         return {
             "checkpoint": self.checkpoint,
             "think": self.think,
+            "keep_alive": self.keep_alive,
             "options": self.options,
         }
 

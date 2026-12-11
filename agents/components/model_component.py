@@ -18,6 +18,7 @@ from ..ros import (
     SupportedType,
     MutuallyExclusiveCallbackGroup,
     Event,
+    component_action,
     component_fallback,
 )
 from .component_base import Component
@@ -169,7 +170,7 @@ class ModelComponent(Component):
             f"Component '{self.node_name}' switched to local model for inference.",
         )
 
-    @component_fallback(
+    @component_action(
         description={
             "type": "function",
             "function": {

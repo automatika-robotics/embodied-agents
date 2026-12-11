@@ -88,6 +88,9 @@ class LLMConfig(ModelComponentConfig):
     :param stream: Publish the llm output as a stream of tokens, useful when sending llm output to a user facing client or to a TTS component. Cannot be used in conjunction with tool calling.
         Default is false
     :type stream: bool
+    :param interim_generation: Start the reply on an interim text of the user's turn (e.g. from a SpeechToText component with ``interim_transcripts``) and hold it until the turn is over. It is published if the text of the turn is still the same, else the turn is answered anew. Each reply that is answered anew is one more call to the model. This parameter only takes effect when stream is set to True.
+        Default is True
+    :type interim_generation: bool
     :param break_character: A string character marking that the output thus far received in a stream should be published. This parameter only takes effect when stream is set to True. As stream output is received token by token, it is useful to publish full sentences instead of individual tokens as the components output (for example, for downstream text to speech conversion). This value can be set to an empty string to publish output token by token.
         Default is '.' (period)
     :type break_character: str
@@ -102,7 +105,7 @@ class LLMConfig(ModelComponentConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a GGUF model (default: ``Qwen/Qwen3-0.6B-GGUF``), or a local path to a ``.gguf`` file. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a GGUF model, or a local path to a ``.gguf`` file. When not set, the default model for the device is loaded (``Qwen/Qwen3-0.6B-GGUF``). This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param local_model_options: Additional options for the local model, validated at load time against the ``llama_cpp.Llama`` signature (e.g. ``n_ctx``, ``n_batch``, ``flash_attn``, ``chat_format``). Reserved keys: ``filename`` selects the GGUF file when a repository ships several quantizations (e.g. ``"*q4_k_m*.gguf"``); for VLM components ``model_type`` additionally forces the VLM family (moondream, qwen_vl, minicpm, llava, llava16, nanollava) instead of detecting it from the model name. An unknown key raises an error listing the valid keys. Only effective when ``enable_local_model`` is True. Default is ``{}``.
     :type local_model_options: Dict
@@ -139,6 +142,7 @@ class LLMConfig(ModelComponentConfig):
     temperature: float = field(default=0.8, validator=base_validators.gt(0.0))
     max_new_tokens: int = field(default=512, validator=base_validators.gt(0))
     stream: bool = field(default=False)
+    interim_generation: bool = field(default=True)
     break_character: str = field(default=".")
     response_terminator: str = field(default="<<Response Ended>>")
     strip_think_tokens: bool = field(default=True)
@@ -147,7 +151,7 @@ class LLMConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda"])
     )
     ncpu_local_model: int = field(default=1)
-    local_model_path: Optional[str] = field(default="Qwen/Qwen3-0.6B-GGUF")
+    local_model_path: Optional[str] = field(default=None)
     local_model_options: Dict = field(default=Factory(dict))
     _system_prompt: Optional[str] = field(default=None, alias="_system_prompt")
     _component_prompt: Optional[Union[str, Path]] = field(
@@ -266,6 +270,14 @@ class CortexConfig(LLMConfig):
         holding credentials, what the machine can reach, what is installed etc.
         Only used when ``enable_scratch_functions`` is on.
     :type scratch_notes: str
+    :param instructions: Any instructions to the planner on top of its own
+        prompt, in plain words. Added to the planning prompt. Default is empty.
+    :type instructions: str
+    :param skip_output_after_speaking_action: Do not publish the closing sentence
+        of a task whose last step was a ``say`` action. For a recipe where the
+        output topic is spoken by the same speaker, so that nothing is said twice
+        Default is False.
+    :type skip_output_after_speaking_action: bool
     :param temperature: Temperature used for the planning LLM call.
         Default is 0.8 and must be greater than 0.0.
     :type temperature: float
@@ -284,7 +296,7 @@ class CortexConfig(LLMConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores for the local model (default: 1).
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a GGUF model (default: ``Qwen/Qwen3-0.6B-GGUF``), or a local path to a ``.gguf`` file.
+    :param local_model_path: HuggingFace repository ID for a GGUF model, or a local path to a ``.gguf`` file. When not set, the default model for the device is loaded (``Qwen/Qwen3-0.6B-GGUF``).
     :type local_model_path: Optional[str]
 
     Example of usage:
@@ -313,6 +325,8 @@ class CortexConfig(LLMConfig):
     max_new_tokens: int = field(default=1000, validator=base_validators.gt(0))
     enable_scratch_functions: bool = field(default=False)
     scratch_notes: str = field(default="")
+    instructions: str = field(default="")
+    skip_output_after_speaking_action: bool = field(default=False)
 
     def _get_inference_params(self) -> Dict:
         """get_inference_params.
@@ -366,6 +380,9 @@ class MLLMConfig(LLMConfig):
     :param stream: Publish the llm output as a stream of tokens, useful when sending llm output to a user facing client or to a TTS component. Cannot be used in conjunction with tool calling.
         Default is false
     :type stream: bool
+    :param interim_generation: Start the reply on an interim text of the user's turn (e.g. from a SpeechToText component with ``interim_transcripts``) and hold it until the turn is over. It is published if the text of the turn is still the same, else the turn is answered anew. Each reply that is answered anew is one more call to the model. This parameter only takes effect when stream is set to True.
+        Default is True
+    :type interim_generation: bool
     :param break_character: A string character marking that the output thus far received in a stream should be published. This parameter only takes effect when stream is set to True. As stream output is received token by token, it is useful to publish full sentences instead of individual tokens as the components output (for example, for downstream text to speech conversion). This value can be set to an empty string to publish output token by token.
         Default is '.' (period)
     :type break_character: str
@@ -384,7 +401,7 @@ class MLLMConfig(LLMConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a GGUF VLM model (default: ``ggml-org/Qwen3-VL-2B-Instruct-GGUF``), a local directory with the GGUF and mmproj files, or a local path to a ``.gguf`` file. The VLM family (qwen_vl, gemma, moondream, minicpm, llava, llava16, nanollava) is detected from the model name. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a GGUF VLM model, a local directory with the GGUF and mmproj files, or a local path to a ``.gguf`` file. When not set, the default model for the device is loaded (``ggml-org/Qwen3-VL-2B-Instruct-GGUF``). The VLM family (qwen_vl, gemma, moondream, minicpm, llava, llava16, nanollava) is detected from the model name. This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param detections_frame: Frame that 3D detections are published in, usually the frame the consumer plans in, e.g. "base_link". Boxes are axis aligned in this frame and it is chosen before they are measured, so it cannot be changed after the fact. Required when a Detections3D output topic is given. Only meaningful with the "grounding" or "affordance" task.
     :type detections_frame: str
@@ -425,9 +442,6 @@ class MLLMConfig(LLMConfig):
                 "grounding",
             ])
         ),
-    )
-    local_model_path: Optional[str] = field(
-        default="ggml-org/Qwen3-VL-2B-Instruct-GGUF"
     )
     # NOTE: 3D lift fields, kept identical to VisionConfig
     detections_frame: str = field(default="")
@@ -858,8 +872,8 @@ class VisionConfig(ModelComponentConfig):
        :type device_local_classifier: str
        :param ncpu_local_classifier: Number of CPU cores to allocate to the local classifier when using CPU (default: 1). This parameter is only effective when enable_local_classifier is set to True.
        :type ncpu_local_classifier: int
-       :param local_classifier_model_path: Path or URL to the ONNX model used by the local classifier (default: DEIM, Huang et al. CVPR 2025). Other models based on [DEIM](https://github.com/ShihuaHuang95/DEIM?tab=readme-ov-file#deim-d-fine) can be checked [here](https://github.com/automatika-robotics/embodied-agents/releases/tag/0.3.3). A URL may end with ``#sha256=<hex>`` to verify the download, as the default does. This parameter is only effective when enable_local_classifier is set to True.
-       :type local_classifier_model_path: str
+       :param local_classifier_model_path: Path or URL to the ONNX model used by the local classifier. When not set, the default model for the device is loaded (DEIM, Huang et al. CVPR 2025). Other models based on [DEIM](https://github.com/ShihuaHuang95/DEIM?tab=readme-ov-file#deim-d-fine) can be checked [here](https://github.com/automatika-robotics/embodied-agents/releases/tag/0.3.3). A URL may end with ``#sha256=<hex>`` to verify the download, as the default does. This parameter is only effective when enable_local_classifier is set to True.
+       :type local_classifier_model_path: Optional[str]
        :param detections_frame: Frame that 3D detections are published in, usually the frame the consumer plans in, e.g. "base_link". Boxes are axis aligned in this frame and it is chosen before they are measured, so it cannot be changed after the fact. Required when a Detections3D output topic is given.
        :type detections_frame: str
        :param static_camera_tf: Whether the transform from the camera to `detections_frame` is fixed, which it is for a camera bolted to the robot. Set False for a camera that moves with a moving joint, so the transform keeps being looked up. Default is True.
@@ -895,9 +909,7 @@ class VisionConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda", "tensorrt"])
     )
     ncpu_local_classifier: int = field(default=1)
-    local_classifier_model_path: str = field(
-        default="https://github.com/automatika-robotics/embodied-agents/releases/download/0.3.3/deim_dfine_hgnetv2_n_coco_160e.onnx#sha256=d9e5a4aecfc923faeaaab96262444a489b635310fb397f1de8ac9f743cdcde68"
-    )
+    local_classifier_model_path: Optional[str] = field(default=None)
     # NOTE: 3D lift fields, kept identical to MLLMConfig
     detections_frame: str = field(default="")
     static_camera_tf: bool = field(default=True)
@@ -941,43 +953,36 @@ class TextToSpeechConfig(ModelComponentConfig):
 
     This class defines the configuration options for a Text-To-Speech component.
 
-    :param enable_local_model: Whether to enable a local TTS model via ``sherpa-onnx`` (Kyutai's Pocket TTS by default), allowing the component to run without a remote model client. Requires the ``sherpa-onnx`` pip package. Default is False.
+    :param enable_local_model: Whether to enable a local TTS model via ``sherpa-onnx`` (Kokoro on a GPU and Kyutai's Pocket TTS on the CPU by default), allowing the component to run without a remote model client. Requires the ``sherpa-onnx`` pip package, or the ``ptts`` pip package for a Phonon model (see ``local_model_path``). Default is False.
     :type enable_local_model: bool
     :param device_local_model: Device to run the local model on, either "cpu" or "cuda" (default: "cuda"). This parameter is only effective when ``enable_local_model`` is True.
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible TTS model (default: ``csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26``, Kyutai's Pocket TTS), or a path to a local directory containing an already-downloaded bundle. For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible TTS model, or a path to a local directory containing an already-downloaded bundle. When not set, the default model for the device is loaded: Kokoro on a GPU (``csukuangfj/kokoro-multi-lang-v1_0``) and Kyutai's Pocket TTS on the CPU (``csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26``). For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param speaker_id: Voice index used by multi-voice local models (e.g. Kokoro ships several voices; single-voice models ignore it). Only effective when ``enable_local_model`` is True. Default is 0.
     :type speaker_id: int
-    :param local_model_options: Additional options for the local model, validated at load time against the fields of the detected sherpa-onnx model family (e.g. ``length_scale``, ``noise_scale`` (vits/matcha), ``lang`` (kokoro), ``voice_style`` (supertonic), ``guidance_scale`` (zipvoice)) and the top-level sherpa-onnx TTS options (``silence_scale``, ``max_num_sentences``, ``rule_fsts``, ``rule_fars``). Voice-prompted families (pocket, zipvoice) also accept generation options: ``voice`` (a wav file path for voice cloning, or a voice name shipped in the bundle — Pocket TTS bundles include several; defaults to the bundle's first voice), ``num_steps``, ``reference_text`` and ``max_reference_audio_len``. An unknown key raises an error listing the valid keys for the detected family. The reserved key ``model_type`` forces the model family instead of detecting it from the bundle contents. Only effective when ``enable_local_model`` is True. Default is ``{}``.
+    :param local_model_options: Additional options for the local model, validated at load time against the fields of the detected sherpa-onnx model family (e.g. ``length_scale``, ``noise_scale`` (vits/matcha), ``lang`` (kokoro), ``voice_style`` (supertonic), ``guidance_scale`` (zipvoice)) and the top-level sherpa-onnx TTS options (``silence_scale``, ``max_num_sentences``, ``rule_fsts``, ``rule_fars``). Voice-prompted families (pocket, zipvoice) also accept generation options: ``voice`` (a wav file path for voice cloning, or a voice name shipped in the bundle — Pocket TTS bundles include several; defaults to the bundle's first voice), ``num_steps``, ``reference_text`` and ``max_reference_audio_len``. A Phonon model takes ``quant`` (the format of the weights, default ``q8``), ``lang`` (the language the text is normalized for, default ``en``) and ``voice`` (the name of a voice, default is the one of the model). An unknown key raises an error listing the valid keys for the detected family. The reserved key ``model_type`` forces the model family instead of detecting it from the bundle contents. Only effective when ``enable_local_model`` is True. Default is ``{}``.
     :type local_model_options: Dict
     :param play_on_device: Whether to play the audio on available audio device (default: False).
     :type play_on_device: bool
+    :param stream_output: Whether to send the audio to the output topic as a stream in real time, such as to the web UI, instead of as whole sounds. The stream is raw 16-bit samples, sent at the pace they are to be played, and the start and the end of a reply are signalled as when playing on device. Not the same as `stream`, which is about the model giving its audio in chunks. Only used if `play_on_device` is False (default: False).
+    :type stream_output: bool
     :param device: Optional device id (int) for playing the audio. Only effective if play_on_device is True (default: None).
     :type device: int
-    :param stream_to_ip: If set, streams the audio to this IP address via UDP instead of playing locally. Requires `play_on_device` to be True. The stream is raw audio over UDP, unencrypted by design for low latency, so keep it on a trusted network.
-    :type stream_to_ip: Optional[str]
-    :param stream_to_port: The target port for UDP streaming. Must be set if `stream_to_ip` is set.
-    :type stream_to_port: Optional[int]
     :param buffer_size: Size of the buffer for playing audio on device. Only effective if play_on_device is True (default: 20).
     :type buffer_size: int
-    :param block_size: Size of the audio block to be read for playing audio on device. Only effective if play_on_device is True (default: 4096).
+    :param block_size: Size of the audio block to be read for playing audio on device. Only effective if play_on_device is True (default: 1024).
     :type block_size: int
-    :param thread_shutdown_timeout: Timeout to shutdown a playback thread, if data is not received for more than a certain number of seconds. Only effective if play_on_device is True (default: 5 seconds).
-    :type thread_shutdown_timeout: int
+    :param thread_shutdown_timeout: Seconds without audio after which the playback thread is shut down and the audio device is released. When not set, both are kept for as long as the component is active, so that a reply does not wait for the device to be opened. Only effective if play_on_device is True (default: None).
+    :type thread_shutdown_timeout: Optional[int]
     :param stream: Stream output audio in chunks. With a WebSocketClient, chunks are streamed by the server; with a local model, audio chunks are yielded as the model synthesizes them (all sherpa-onnx families support this). Useful for playing audio while long text is still being synthesized. (default: True).
     :type stream: bool
 
     Example of usage for local playback:
     ```python
     config = TextToSpeechConfig(play_on_device=True)
-    ```
-
-    Example of usage for UDP streaming:
-    ```python
-    config = TextToSpeechConfig(play_on_device=True, stream_to_ip="192.168.1.100", stream_to_port=12345)
     ```
 
     Example of usage with local model:
@@ -991,44 +996,17 @@ class TextToSpeechConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda"])
     )
     ncpu_local_model: int = field(default=1)
-    local_model_path: Optional[str] = field(
-        default="csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26"
-    )
+    local_model_path: Optional[str] = field(default=None)
     speaker_id: int = field(default=0, validator=base_validators.gt(-1))
     local_model_options: Dict = field(default=Factory(dict))
     play_on_device: bool = field(default=False)
+    stream_output: bool = field(default=False)
     device: Optional[int] = field(default=None)
-    stream_to_ip: Optional[str] = field(default=None)
-    stream_to_port: Optional[int] = field(default=None)
     buffer_size: int = field(default=20)
-    block_size: int = field(default=4096)
-    thread_shutdown_timeout: int = field(default=5)
+    block_size: int = field(default=1024)
+    thread_shutdown_timeout: Optional[int] = field(default=None)
     stream: bool = field(default=True)
     _get_bytes: bool = field(default=False, alias="_get_bytes")
-
-    @stream_to_ip.validator
-    def _check_stream_to_ip(self, _, value):
-        """Stream to IP validator"""
-        if value and not self.play_on_device:
-            raise ValueError(
-                "play_on_device must be set to True when stream_to_ip and stream_to_port are set."
-            )
-        if value and not self.stream_to_port:
-            raise ValueError(
-                "stream_to_ip is set, but stream_to_port is not. stream_to_port must be set."
-            )
-
-    @stream_to_port.validator
-    def _check_stream_to_port(self, _, value):
-        """Stream to Port validator"""
-        if value and not self.play_on_device:
-            raise ValueError(
-                "play_on_device must be set to True when stream_to_ip and stream_to_port are set."
-            )
-        if value and not self.stream_to_ip:
-            raise ValueError(
-                "stream_to_port is set, but stream_to_ip is not. stream_to_ip must be set."
-            )
 
     def _get_inference_params(self) -> Dict:
         """get_inference_params.
@@ -1042,8 +1020,8 @@ class SpeechToTextConfig(ModelComponentConfig):
     """
     Configuration for a Speech-To-Text component.
 
-    This class defines the configuration options for speech transcription, voice activity detection,
-    wakeword detection, and audio streaming.
+    This class defines the configuration options for speech transcription, voice activity detection
+    and wakeword detection.
 
     --
     Local Model
@@ -1054,7 +1032,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     :type device_local_model: str
     :param ncpu_local_model: Number of CPU cores to allocate to the local model when using CPU (default: 1). This parameter is only effective when ``enable_local_model`` is True.
     :type ncpu_local_model: int
-    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible STT model (default: ``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8``, NVIDIA Parakeet TDT), or a path to a local directory containing an already downloaded model. For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
+    :param local_model_path: HuggingFace repository ID for a sherpa-onnx compatible STT model, or a path to a local directory containing an already downloaded model. When not set, the default model for the device is loaded: NVIDIA Parakeet TDT 0.6B v2, in full precision on a GPU (``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2``) and 8-bit on the CPU (``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8``). For available models see https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html. This parameter is only effective when ``enable_local_model`` is True.
     :type local_model_path: Optional[str]
     :param local_model_options: Additional options for the local model, validated at load time against the detected sherpa-onnx model family's loader signature (e.g. ``decoding_method``, ``hotwords_file``, ``hotwords_score`` for transducers; ``task`` for whisper; ``use_itn`` for sense_voice). An unknown key raises an error listing the valid keys for the detected family. The reserved key ``model_type`` forces the model family instead of detecting it from the bundle contents. Only effective when ``enable_local_model`` is True. Default is ``{}``.
     :type local_model_options: Dict
@@ -1082,6 +1060,13 @@ class SpeechToTextConfig(ModelComponentConfig):
                        Defaults to False.
     :type enable_vad: bool
 
+    :param listen_on_device: Whether to listen on the microphone of the device. When
+                             False no device is opened, and the audio is taken as a
+                             stream from the input topic, such as from the web UI.
+                             Only used if `enable_vad` is True.
+                             Defaults to True.
+    :type listen_on_device: bool
+
     :param device_audio: Audio input device ID. Only used if `enable_vad` is True.
                          Defaults to None.
     :type device_audio: Optional[int]
@@ -1091,14 +1076,67 @@ class SpeechToTextConfig(ModelComponentConfig):
                           Defaults to 0.5.
     :type vad_threshold: float
 
-    :param min_silence_duration_ms: Minimum silence duration (ms) before it's treated as a pause.
+    :param min_silence_duration_ms: Silence (ms) after which the user's turn is taken as over.
                                     Only used if `enable_vad` is True.
-                                    Defaults to 300.
+                                    Defaults to 500.
     :type min_silence_duration_ms: int
 
-    :param speech_pad_ms: Silence padding (ms) added to start and end of detected speech regions.
-                          Only used if `enable_vad` is True.
-                          Defaults to 30.
+    :param pause_duration_ms: Silence (ms) after which the user's speech is transcribed,
+                              so that its text is ready if their turn ends there.
+                              Only used if `enable_vad` is True and if shorter than
+                              `min_silence_duration_ms`.
+                              Defaults to 96.
+    :type pause_duration_ms: int
+
+    :param interim_transcripts: Publish what the user has said so far at each pause,
+                                marked not done, on `StreamingString` outputs. The text
+                                of the whole turn follows when the turn is over and
+                                replaces it. Lets a reply be prepared before the turn
+                                is over, by an LLM with `interim_generation`.
+                                Only used if `enable_vad` is True.
+                                Defaults to True.
+    :type interim_transcripts: bool
+
+    :param enable_turn_detection: Ask a turn model at each pause whether the user is done
+                                  speaking. A turn it takes as unfinished ends only after
+                                  `max_silence_duration_ms` of silence.
+                                  Only used if `enable_vad` is True.
+                                  Defaults to False.
+    :type enable_turn_detection: bool
+
+    :param max_silence_duration_ms: Silence (ms) after which the user's turn is taken as
+                                    over even if the turn model takes it as unfinished.
+                                    Only used if `enable_turn_detection` is True.
+                                    Defaults to 3000.
+    :type max_silence_duration_ms: int
+
+    :param non_interrupting_phrases: Short phrases that do not interrupt a reply.
+                                     Said while a reply is spoken, alone or one after
+                                     another ("yeah, okay"), the reply goes on
+                                     and they are not answered.
+                                     Matched without case and punctuation. The
+                                     defaults are English, give those of the language
+                                     spoken. Only used if `enable_vad` is True and
+                                     `enable_wakeword` is False.
+    :type non_interrupting_phrases: List[str]
+
+    :param interrupt_after_ms: Speech (ms) longer than this interrupts a reply at once,
+                               without waiting for its words.
+                               Defaults to 1000.
+    :type interrupt_after_ms: int
+
+    :param mute_while_agent_speaks: Whether to ignore the microphone while a reply is
+                                    spoken. A fallback for setups where the agent
+                                    still hears its own voice from the loudspeaker
+                                    and cuts its replies short. What the user says
+                                    over a reply is then not heard.
+                                    Defaults to False.
+    :type mute_while_agent_speaks: bool
+
+    :param speech_pad_ms: Audio (ms) kept from before the detected start of speech, so that
+                          its first sounds are not lost. Only used if `enable_vad` is True
+                          and `enable_wakeword` is False.
+                          Defaults to 320.
     :type speech_pad_ms: int
 
     :param speech_buffer_max_len: Max length of speech buffer in ms.
@@ -1146,18 +1184,63 @@ class SpeechToTextConfig(ModelComponentConfig):
     :type ncpu_wakeword: int
 
     --
-    Streaming
+    Speaker Recognition
     --
-    :param stream: Send audio as a stream to a persistent client (e.g., websockets).
-                   Requires `enable_vad` to be True.
-                   Useful for real-time transcription.
-                   Defaults to False.
-    :type stream: bool
+    :param enable_speaker_recognition: Tell who is speaking from their voice, among
+                                       the people in `speakers`. Their name is sent
+                                       with the text on `StreamingString` outputs,
+                                       empty when the voice is not known or the
+                                       speech too short to tell.
+                                       Requires the ``sherpa-onnx`` pip package.
+                                       Only used if `enable_vad` is True.
+                                       Defaults to False.
+    :type enable_speaker_recognition: bool
 
-    :param min_chunk_size: Audio chunk size in ms to send when streaming.
-                       Requires `stream` to be True. Must be > 100 ms.
-                       Defaults to 2000.
-    :type min_chunk_size: int
+    :param speakers: The people to recognize, as their name and a recording of their
+                     voice (16-bit wav file) or a list of them, e.g.
+                     ``{"ana": "ana.wav"}``. About 15 seconds of speech per person
+                     are enough.
+                     Only used if `enable_speaker_recognition` is True.
+    :type speakers: Dict[str, Union[str, List[str]]]
+
+    :param speakers_file: Path of a file to keep the people enrolled while running
+                          (see the `enroll_speaker` action), so that they are still
+                          known after a restart. It holds what the model in
+                          `speaker_model_path` makes of their voices, delete it when
+                          the model is changed. When not set, they are forgotten at
+                          a restart.
+                          Only used if `enable_speaker_recognition` is True.
+                          Defaults to None.
+    :type speakers_file: Optional[str]
+
+    :param ignore_unknown_speakers: Leave what is said in a voice that is not known
+                                    unanswered, so that only the people in `speakers`
+                                    and those enrolled while running are listened to.
+                                    Said over a reply or before one starts, it does
+                                    not stop the reply, which waits for at most two
+                                    seconds of such speech and then goes on. The voice
+                                    of a short turn is often not recognized, so short
+                                    commands may be left unanswered too. A lower
+                                    `speaker_threshold` lets in more of them, and
+                                    more strangers.
+                                    Only used if `enable_speaker_recognition` is True.
+                                    Defaults to False.
+    :type ignore_unknown_speakers: bool
+
+    :param speaker_threshold: How alike a voice must be to that of a person in
+                              `speakers` to get their name. Lower values name more
+                              short turns and more strangers.
+                              Range: 0.0–1.0. Defaults to 0.35.
+    :type speaker_threshold: float
+
+    :param device_speaker: Device for Speaker Recognition ('cpu' or 'cuda').
+                           Only used if `enable_speaker_recognition` is True.
+                           Defaults to 'cpu'.
+    :type device_speaker: str
+
+    :param ncpu_speaker: Number of CPU cores for Speaker Recognition (if `device_speaker` is 'cpu').
+                         Defaults to 1.
+    :type ncpu_speaker: int
 
     --
     Model Paths
@@ -1166,6 +1249,10 @@ class SpeechToTextConfig(ModelComponentConfig):
                            ``#sha256=<hex>`` to verify the download, as the
                            default does. Defaults to the Silero VAD model.
     :type vad_model_path: str
+
+    :param turn_model_path: Path or URL to the turn detection ONNX model, checked like
+                            `vad_model_path`. Defaults to the Smart Turn v3.2 CPU model.
+    :type turn_model_path: str
 
     :param wakeword_model_path: Source of the sherpa-onnx keyword spotting bundle:
                                 a model archive URL (.tar.bz2/.tar.gz), a HuggingFace
@@ -1176,6 +1263,12 @@ class SpeechToTextConfig(ModelComponentConfig):
                                 An archive URL may end with ``#sha256=<hex>`` to
                                 verify the download, as the default does.
     :type wakeword_model_path: str
+
+    :param speaker_model_path: Path or URL to a sherpa-onnx speaker embedding ONNX
+                               model, checked like `vad_model_path`. Defaults to
+                               NVIDIA's TitaNet small (English). For other models
+                               see https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models.
+    :type speaker_model_path: str
 
     --
     Example
@@ -1204,9 +1297,7 @@ class SpeechToTextConfig(ModelComponentConfig):
         default="cuda", validator=base_validators.in_(["cpu", "cuda"])
     )
     ncpu_local_model: int = field(default=1)
-    local_model_path: Optional[str] = field(
-        default="csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
-    )
+    local_model_path: Optional[str] = field(default=None)
     local_model_options: Dict = field(default=Factory(dict))
     initial_prompt: Optional[str] = field(default=None)
     language: Optional[str] = field(
@@ -1216,6 +1307,7 @@ class SpeechToTextConfig(ModelComponentConfig):
     max_new_tokens: Optional[int] = field(default=None)
     enable_vad: bool = field(default=False)
     enable_wakeword: bool = field(default=False)
+    listen_on_device: bool = field(default=True)
     device_audio: Optional[int] = field(default=None)
     vad_threshold: float = field(
         default=0.5, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
@@ -1225,10 +1317,30 @@ class SpeechToTextConfig(ModelComponentConfig):
     )
     wakeword_phrase: Union[str, List[str]] = field(default="ok robot")
     min_silence_duration_ms: int = field(default=500)
-    speech_pad_ms: int = field(default=30)
+    pause_duration_ms: int = field(default=96)
+    interim_transcripts: bool = field(default=True)
+    enable_turn_detection: bool = field(default=False)
+    max_silence_duration_ms: int = field(default=3000)
+    non_interrupting_phrases: List[str] = field(
+        factory=lambda: [
+            "yeah",
+            "yes",
+            "right",
+            "okay",
+            "ok",
+            "sure",
+            "got it",
+            "i see",
+            "uh-huh",
+            "mm-hmm",
+            "mhm",
+            "aha",
+        ]
+    )
+    interrupt_after_ms: int = field(default=1000)
+    mute_while_agent_speaks: bool = field(default=False)
+    speech_pad_ms: int = field(default=320)
     speech_buffer_max_len: int = field(default=30000)
-    stream: bool = field(default=False)
-    min_chunk_size: int = field(default=2000, validator=base_validators.gt(500))
     device_vad: Literal["cpu", "cuda", "tensorrt"] = field(
         default="cpu", validator=base_validators.in_(["cpu", "cuda", "tensorrt"])
     )
@@ -1237,16 +1349,32 @@ class SpeechToTextConfig(ModelComponentConfig):
     )
     ncpu_vad: int = field(default=1)
     ncpu_wakeword: int = field(default=1)
+    enable_speaker_recognition: bool = field(default=False)
+    speakers: Dict[str, Union[str, List[str]]] = field(default=Factory(dict))
+    speakers_file: Optional[str] = field(default=None)
+    ignore_unknown_speakers: bool = field(default=False)
+    speaker_threshold: float = field(
+        default=0.35, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
+    )
+    device_speaker: Literal["cpu", "cuda"] = field(
+        default="cpu", validator=base_validators.in_(["cpu", "cuda"])
+    )
+    ncpu_speaker: int = field(default=1)
     vad_model_path: str = field(
         default="https://raw.githubusercontent.com/snakers4/silero-vad/bfdc0193023f121ea5b3cc7b176dbed570a68a59/src/silero_vad/data/silero_vad.onnx#sha256=1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+    )
+    turn_model_path: str = field(
+        default="https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx#sha256=2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
     )
     wakeword_model_path: str = field(
         default="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2#sha256=f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
     )
+    speaker_model_path: str = field(
+        default="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx#sha256=ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e"
+    )
     _sample_rate: int = field(default=16000, alias="_sample_rate")
-    _block_size: int = field(default=1280, alias="_block_size")
+    _block_size: int = field(default=512, alias="_block_size")
     _vad_filter: bool = field(init=False, alias="_vad_filter")
-    _word_timestamps: bool = field(init=False, alias="_word_timestamps")
 
     @enable_wakeword.validator
     def _check_wakeword(self, _, value):
@@ -1256,17 +1384,8 @@ class SpeechToTextConfig(ModelComponentConfig):
                 "enable_vad (voice activity detection) must be set to True when enable_wakeword is set to True"
             )
 
-    @stream.validator
-    def _check_stream(self, _, value):
-        """Stream validator"""
-        if value and not self.enable_vad:
-            raise ValueError(
-                "enable_vad (voice activity detection) must be set to True when stream is set to True"
-            )
-
     def __attrs_post_init__(self):
         """Set values of undefined privates"""
-        self._word_timestamps = self.stream
         self._vad_filter = not self.enable_vad
 
     def _get_inference_params(self) -> Dict:
@@ -1277,7 +1396,6 @@ class SpeechToTextConfig(ModelComponentConfig):
             "language": self.language,
             "initial_prompt": self.initial_prompt,
             "max_new_tokens": self.max_new_tokens,
-            "word_timestamps": self._word_timestamps,
             "vad_filter": self._vad_filter,
         }
 
@@ -1410,6 +1528,8 @@ class SemanticRouterConfig(ModelComponentConfig):
     :type maximum_distance: float
     :param minimum_confidence: The confidence the decision model's choice needs for routing. A value between 0.0 and 1.0. Below it, the input goes to the default route, if one is set. Defaults to 0.3. This parameter is only effective in decision mode (when the router is given a model client with a decision model).
     :type minimum_confidence: float
+    :param interim_routing: Whether a text marked as not done, such as the transcript `SpeechToText` sends at a pause with `interim_transcripts`, is routed as well. It is sent on marked as not done, to `StreamingString` topics only, so that an LLM with `interim_generation` behind the router can prepare its reply. The text that ends the turn follows it without being routed again when the words are the same. Each interim text is one more call to the router's model. Defaults to True. This parameter is only effective in vector and decision mode: a router that routes with an LLM takes an `LLMConfig` and does not route interim texts.
+    :type interim_routing: bool
 
     Example of usage:
     ```python
@@ -1429,6 +1549,7 @@ class SemanticRouterConfig(ModelComponentConfig):
     minimum_confidence: float = field(
         default=0.3, validator=base_validators.in_range(min_value=0.0, max_value=1.0)
     )
+    interim_routing: bool = field(default=True)
     _default_route: Optional[str] = field(default=None, alias="_default_route")
 
     def _get_inference_params(self):

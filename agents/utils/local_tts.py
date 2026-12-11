@@ -1,16 +1,19 @@
-"""Local TTS wrapper using sherpa-onnx."""
+"""Local TTS wrappers using sherpa-onnx and ptts."""
 
 import io
+import logging
 import queue
 import threading
 import wave
+from itertools import islice
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
 
-# Model families supported by sherpa-onnx and the bundle files that identify
-# them (first match wins).
+# Model families and the bundle files that identify them (first match wins).
+# Phonon runs on ptts, the others on sherpa-onnx.
 _MODEL_FAMILIES: Dict[str, Dict[str, Dict[str, List[str]]]] = {
     "supertonic": {
         "required": {
@@ -83,7 +86,8 @@ _MODEL_FAMILIES: Dict[str, Dict[str, Dict[str, List[str]]]] = {
         "optional": {
             "data_dir": ["espeak-ng-data"],
             "dict_dir": ["dict"],
-            "lexicon": ["lexicon*.txt"],
+            # NOTE: A multilingual bundle ships a lexicon per language
+            "lexicon": ["lexicon-us-en.txt", "lexicon*.txt"],
         },
     },
     "vits": {
@@ -96,6 +100,14 @@ _MODEL_FAMILIES: Dict[str, Dict[str, Dict[str, List[str]]]] = {
             "data_dir": ["espeak-ng-data"],
             "dict_dir": ["dict"],
         },
+    },
+    "phonon": {
+        "required": {
+            "config": ["config.json"],
+            "tokenizer": ["tokenizer.json"],
+            "weights": ["model*.gguf", "model.safetensors"],
+        },
+        "optional": {},
     },
 }
 
@@ -170,7 +182,7 @@ def detect_model_family(
             return family, resolved
 
     raise ValueError(
-        f"Could not detect a sherpa-onnx TTS model family from the contents of "
+        f"Could not detect a TTS model family from the contents of "
         f"'{model_path}'. Supported families: {sorted(_MODEL_FAMILIES)}. If the "
         f"bundle belongs to one of these families, force it by setting "
         f"local_model_options={{'{_MODEL_TYPE_KEY}': '<family>'}} in the config."
@@ -283,6 +295,14 @@ class LocalTTS:
         stream: bool = True,
         model_options: Optional[Dict] = None,
     ):
+        self.device = device
+        self.ncpu = ncpu
+        self.speaker_id = speaker_id
+        self.stream = stream
+        self._load_model(model_path, dict(model_options or {}))
+
+    def _load_model(self, model_path: str, options: Dict) -> None:
+        """Load the model with sherpa-onnx."""
         try:
             import sherpa_onnx
         except ImportError as e:
@@ -291,12 +311,6 @@ class LocalTTS:
                 "Install it with: pip install sherpa-onnx"
             ) from e
 
-        self.device = device
-        self.ncpu = ncpu
-        self.speaker_id = speaker_id
-        self.stream = stream
-
-        options = dict(model_options or {})
         model_type = options.pop(_MODEL_TYPE_KEY, None)
         # detect family
         family, file_fields = detect_model_family(model_path, model_type)
@@ -311,8 +325,8 @@ class LocalTTS:
         tts_config = sherpa_onnx.OfflineTtsConfig(
             model=sherpa_onnx.OfflineTtsModelConfig(
                 **{family: sub_config_cls(**{**file_fields, **sub_options})},
-                num_threads=ncpu,
-                provider="cuda" if device == "cuda" else "cpu",
+                num_threads=self.ncpu,
+                provider="cuda" if self.device == "cuda" else "cpu",
             ),
             **top_options,
         )
@@ -449,3 +463,70 @@ class LocalTTS:
             wf.setframerate(sample_rate)
             wf.writeframes(int16_data.tobytes())
         return buf.getvalue()
+
+
+# Options of the Phonon wrapper, with their defaults
+_PHONON_OPTIONS = {"quant": "q8", "lang": "en", "voice": None}
+
+
+# TODO: Revisit when sherpa-onnx can run these models with audio streamed as it
+# is made
+class LocalPhononTTS(LocalTTS):
+    """Local Text-to-Speech inference for Phonon models using ptts.
+
+    The model runs on the CPU and gives its audio in chunks as it is made, of
+    80 ms at first and longer after. ``speaker_id`` has no effect, and ``ncpu``
+    is set once per process when the first model is loaded.
+
+    :param model_options: 'quant', the format of the weights to load (default
+        'q8'), 'lang', the language the text is normalized for (default 'en')
+        and 'voice', the name of a voice (default is the one of the model)
+    """
+
+    def _load_model(self, model_path: str, options: Dict) -> None:
+        """Load the model with ptts."""
+        try:
+            import ptts
+        except ImportError as e:
+            raise ImportError(
+                "Local TTS with Phonon models requires ptts. "
+                "Install it with: pip install ptts"
+            ) from e
+
+        if self.device != "cpu":
+            logging.getLogger("local_tts").warning(
+                f"Phonon models run on the CPU, device '{self.device}' is ignored."
+            )
+
+        options.pop(_MODEL_TYPE_KEY, None)
+        if unknown := set(options) - set(_PHONON_OPTIONS):
+            raise ValueError(
+                f"Unknown local_model_options {sorted(unknown)} for a Phonon "
+                f"model. Valid options: {sorted(_PHONON_OPTIONS)}."
+            )
+        options = {**_PHONON_OPTIONS, **options}
+
+        self._voice = options["voice"]
+        ptts.set_num_threads(self.ncpu)
+        self._tts = ptts.TTS(model_path, quant=options["quant"], lang=options["lang"])
+        self.model_family = "phonon"
+
+    def _generate(self, text: str, callback=None):
+        """Generate the audio of a text in one piece."""
+        return SimpleNamespace(
+            samples=self._tts.synth(text, voice=self._voice),
+            sample_rate=self._tts.sample_rate,
+        )
+
+    def _generate_stream(self, text: str) -> Generator[bytes, None, None]:
+        """Yield WAV-encoded audio chunks as the model synthesizes them.
+
+        Synthesis stops when the generator is closed before its end.
+        """
+        with self._tts.stream(text, voice=self._voice) as audio:
+            chunks = iter(audio)
+            # The first two chunks are given as one
+            start = np.concatenate(list(islice(chunks, 2)))
+            yield self._samples_to_wav(start, audio.sample_rate)
+            for chunk in chunks:
+                yield self._samples_to_wav(chunk, audio.sample_rate)

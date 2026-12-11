@@ -142,7 +142,11 @@ tts = TextToSpeech(
 cortex = Cortex(
     output=tts_in,  # Cortex streams its replies to the TTS input
     model_client=vlm_client,
-    config=CortexConfig(max_execution_steps=10),
+    config=CortexConfig(
+        max_execution_steps=10,
+        # Leave out the closing sentence when the last step spoke through tts-say
+        skip_output_after_speaking_action=True,
+    ),
     component_name="cortex",
 )
 

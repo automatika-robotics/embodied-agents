@@ -133,6 +133,25 @@ Components that support streaming (LLM, TextToSpeech) use WebSocket-based model 
 
 For HTTP clients, streaming is handled at the client level using generator-based responses.
 
+## Voice over the Web UI
+
+A robot without a microphone or a loudspeaker is talked with through the web UI:
+
+- **The listener** hears a stream on its `Audio` input topic with `listen_on_device=False`.
+- **The speaker** sends its audio to its `Audio` output topic as a stream with `stream_output=True`.
+- **A websocket of the UI node** (`voice_routes` in `agents/ui.py`) carries both streams and the voice signals between those topics and the browser. It is served at `/api/agents/voice` when the UI has an `Audio` input or output.
+- **The page** has a Talk button on the `Audio` input, which turns its card into a view of the talk, with the texts given to the UI as captions. Its scripts and styles are in `agents/static`.
+
+| Direction | Frame | Content |
+| --------- | ----- | ------- |
+| Client to robot | binary | Microphone samples: 16 kHz, 16-bit, mono |
+| Robot to client | text | First `{"talker": true}` or `false`: whether this client has the microphone. One client at a time gets it, with `?talk=1` |
+| Robot to client | binary | A piece of what the robot says, only for the client with the microphone: the sample rate and the turn (unsigned 32-bit, little endian), the channels and the end mark (one byte each), two unused bytes, then the samples |
+| Robot to client | text | A voice signal: `{"kind": ..., "turn_id": ..., "complete": ..., "text": ...}` |
+| Robot to client | text | A text of an output of the UI, for the captions: `{"topic": ..., "source": ..., "text": ..., "done": ...}`, where the source is the component that published it |
+
+A client drops the audio it has not played when a reply stops before its end (`AGENT_STOPPED` with `complete` false).
+
 ## Configuration Chain
 
 All configuration uses the `attrs` library with the `@define` decorator:
@@ -195,10 +214,10 @@ Each component type uses a runtime optimized for edge deployment:
 | Component | Backend | Package | Default Model |
 |-----------|---------|---------|---------------|
 | LLM | llama.cpp | `llama-cpp-python` | Qwen3-0.6B (GGUF) |
-| MLLM/VLM | llama.cpp + MoondreamChatHandler | `llama-cpp-python` | Moondream2 (GGUF) |
+| MLLM/VLM | llama.cpp | `llama-cpp-python` | Qwen3-VL-2B (GGUF) |
 | Vision | ONNX Runtime | `onnxruntime` | DEIM (CVPR 2025) |
-| SpeechToText | sherpa-onnx (Whisper) | `sherpa-onnx` | Whisper tiny.en |
-| TextToSpeech | sherpa-onnx (Kokoro) | `sherpa-onnx` | Kokoro English |
+| SpeechToText | sherpa-onnx | `sherpa-onnx` | Parakeet TDT 0.6B v2, full precision on a GPU and 8-bit on the CPU |
+| TextToSpeech | sherpa-onnx | `sherpa-onnx` | Kokoro on a GPU and Pocket TTS on the CPU |
 
 These backends require no PyTorch, no Transformers, and no heavy ML frameworks -- they are designed for robots and edge devices including NVIDIA Jetson.
 
@@ -222,5 +241,7 @@ config = LLMConfig(
     local_model_path="bartowski/Llama-3.2-1B-Instruct-GGUF",  # any GGUF model
 )
 ```
+
+When `local_model_path` is not set, the component loads the default model for the device it runs on (`device_local_model`). The defaults are kept in one table, `DEFAULT_LOCAL_MODELS` in `agents/utils/local_models.py`. If a model's runtime cannot use the device asked for, the default for the CPU is loaded.
 
 For available STT and TTS models, see the [sherpa-onnx pretrained models catalog](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html).

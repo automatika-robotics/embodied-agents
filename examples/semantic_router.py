@@ -2,17 +2,18 @@ from typing import Optional
 import json
 import numpy as np
 from agents.components import LLM, SemanticRouter
-from agents.models import OllamaModel
+from agents.models import GenericDecisionModel, OllamaModel
 from agents.vectordbs import ChromaDB
 from agents.config import LLMConfig, SemanticRouterConfig
-from agents.clients import ChromaClient, OllamaClient
+from agents.clients import ChromaClient, GenericHTTPClient, OllamaClient
 from agents.ros import Launcher, Topic, Route
 
 # Start a Llama3.2 based llm component using ollama client
 qwen = OllamaModel(name="qwen", checkpoint="qwen3:0.6b")
 qwen_client = OllamaClient(qwen)
 
-# Initialize a vector DB that will store our routes
+# Initialize a vector DB for the map of the Go-to-X component. A router in
+# vector mode stores its routes there as well
 chroma = ChromaDB()
 chroma_client = ChromaClient(db=chroma)
 
@@ -106,15 +107,20 @@ llm_route = Route(
     ],
 )
 
-# --- MODE 1: VECTOR ROUTING (Active) ---
-router_config = SemanticRouterConfig(router_name="go-to-router", distance_func="l2")
+# --- MODE 1: DECISION ROUTING (Active) ---
+# A decision model chooses the route in one forward pass.
+# The model is served by llama.cpp's llama-server, e.g.:
+#   llama-server -m lev-Q8_0.gguf --alias lev --port 8090
+decision_client = GenericHTTPClient(
+    GenericDecisionModel(name="lev", checkpoint="lev"), port=8090
+)
 
 router = SemanticRouter(
     inputs=[query_topic],
     routes=[llm_route, goto_route],
-    default_route=llm_route,  # If none of the routes fall within a distance threshold
-    config=router_config,
-    db_client=chroma_client,  # Vector mode requires db_client
+    default_route=llm_route,  # Used when the confidence is below minimum_confidence
+    config=SemanticRouterConfig(router_name="go-to-router", minimum_confidence=0.3),
+    model_client=decision_client,  # Decision mode requires a decision model client
     component_name="router",
 )
 
@@ -129,25 +135,18 @@ router = SemanticRouter(
 #     component_name="router",
 # )
 
-# --- MODE 3: DECISION ROUTING (Commented Out) ---
-# To route with a decision model, which chooses the route in one forward pass,
-# comment out the active block above and uncomment this.
-# The model is served by llama.cpp's llama-server, e.g.:
-#   llama-server -m lev-Q8_0.gguf --alias lev --port 8090
+# --- MODE 3: VECTOR ROUTING (Commented Out) ---
+# To route by similarity to the samples of the routes, comment out the active
+# block above and uncomment this:
 #
-# from agents.clients import GenericHTTPClient
-# from agents.models import GenericDecisionModel
-#
-# decision_client = GenericHTTPClient(
-#     GenericDecisionModel(name="lev", checkpoint="lev"), port=8090
-# )
+# router_config = SemanticRouterConfig(router_name="go-to-router", distance_func="l2")
 #
 # router = SemanticRouter(
 #     inputs=[query_topic],
 #     routes=[llm_route, goto_route],
-#     default_route=llm_route,  # If the confidence of the choice is below minimum_confidence
-#     config=SemanticRouterConfig(router_name="go-to-router", minimum_confidence=0.3),
-#     model_client=decision_client,  # Decision mode requires a decision model client
+#     default_route=llm_route,  # If none of the routes fall within a distance threshold
+#     config=router_config,
+#     db_client=chroma_client,  # Vector mode requires db_client
 #     component_name="router",
 # )
 
