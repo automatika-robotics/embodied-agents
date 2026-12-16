@@ -173,8 +173,9 @@ const agentsVoiceView = (() => {
         // Fit the drawing to the size of the canvas on the screen
         const size = pen.canvas.clientWidth;
         const ratio = Math.min(devicePixelRatio || 1, 2.5);
-        if (pen.canvas.width !== Math.round(size * ratio)) {
-            pen.canvas.width = pen.canvas.height = Math.round(size * ratio);
+        const pixels = Math.round(size * ratio);
+        if (pen.canvas.width !== pixels || pen.canvas.height !== pixels) {
+            pen.canvas.width = pen.canvas.height = pixels;
         }
         pen.setTransform(ratio, 0, 0, ratio, 0, 0);
         pen.clearRect(0, 0, size, size);
