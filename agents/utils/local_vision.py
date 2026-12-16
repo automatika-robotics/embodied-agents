@@ -1,5 +1,6 @@
 import cv2
 from typing import Dict, Optional
+import json
 import numpy as np
 import logging
 
@@ -58,7 +59,9 @@ class LocalVisionModel:
         else:
             self.input_height = input_height
             self.input_width = input_width
-        self.dataset_labels = dataset_labels or {}
+        # Use the class names in config, or the ones stored inside the model file
+        stored = self.model.get_modelmeta().custom_metadata_map.get("dataset_labels")
+        self.dataset_labels = dataset_labels or json.loads(stored or "{}")
         self.original_w: int = 0
         self.original_h: int = 0
 

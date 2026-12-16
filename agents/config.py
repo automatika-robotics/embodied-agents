@@ -866,7 +866,7 @@ class VisionConfig(ModelComponentConfig):
        :type input_height: int
        :param input_width: Width of the input to local classifier in pixels (default: 640). This parameter is only effective when enable_local_classifier is set to True.
        :type input_width: int
-       :param dataset_labels: A dictionary mapping label indices to names, used to interpret model outputs (default: COCO labels). This parameter is only effective when enable_local_classifier is set to True.
+       :param dataset_labels: A dictionary mapping label indices to names, used to interpret model outputs (default: the labels stored in the model file under the ONNX metadata key ``dataset_labels``, or COCO labels when it has none). This parameter is only effective when enable_local_classifier is set to True.
        :type dataset_labels: Dict
        :param device_local_classifier: Device to run the local classifier on, either "cpu" or "gpu" (default: "gpu"). This parameter is only effective when enable_local_classifier is set to True.
        :type device_local_classifier: str

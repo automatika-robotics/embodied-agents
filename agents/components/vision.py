@@ -325,12 +325,6 @@ class Vision(DepthLiftMixin, ModelComponent):
             return  # already deployed
         from ..utils.local_vision import LocalVisionModel, _MS_COCO_LABELS
 
-        if not self.config.dataset_labels:
-            self.get_logger().warning(
-                "No dataset labels provided for the local model, using default MS_COCO labels"
-            )
-            self.config.dataset_labels = _MS_COCO_LABELS
-
         # Auto-enable config flag
         self.config.enable_local_classifier = True
 
@@ -350,6 +344,12 @@ class Vision(DepthLiftMixin, ModelComponent):
             input_width=self.config.input_width,
             dataset_labels=self.config.dataset_labels,
         )
+        # When class labels not provided in file or config, use coco labels
+        if not self.local_model.dataset_labels:
+            self.get_logger().warning(
+                "No dataset labels provided for the local model, using default MS_COCO labels"
+            )
+            self.local_model.dataset_labels = _MS_COCO_LABELS
 
     def custom_on_deactivate(self):
         # if visualization is enabled, shutdown the thread

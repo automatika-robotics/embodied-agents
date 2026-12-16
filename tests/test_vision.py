@@ -1,7 +1,9 @@
 """Tests for the Vision component — requires rclpy."""
 
+import json
 from unittest.mock import MagicMock, PropertyMock
 
+import numpy as np
 import pytest
 
 from agents.components.vision import Vision
@@ -1112,6 +1114,53 @@ class TestSerializedRelaunch:
         assert rebuilt._inference_set == original._inference_set
         assert rebuilt.depth_topic.name == "depth"
         assert rebuilt.camera_info_topic.name == "cam_info"
+
+
+class TestLocalModelLabels:
+    """The local model names its classes from the config, else from the labels
+    stored inside its file, else as in COCO."""
+
+    @pytest.mark.parametrize(
+        "configured, stored, name, warned",
+        [
+            ({"0": "lift truck"}, {"0": "forklift"}, "lift truck", False),
+            (None, {"0": "forklift"}, "forklift", False),
+            (None, None, "person", True),
+        ],
+        ids=["config", "model_file", "coco"],
+    )
+    def test_where_the_labels_come_from(
+        self, vision, monkeypatch, configured, stored, name, warned
+    ):
+        pytest.importorskip("onnxruntime")
+        from agents.components import vision as vision_module
+        from agents.utils import local_vision
+
+        session = MagicMock()
+        session.get_inputs.return_value = []
+        session.get_modelmeta.return_value.custom_metadata_map = (
+            {"dataset_labels": json.dumps(stored)} if stored else {}
+        )
+        session.run.return_value = (
+            np.array([[0]]),
+            np.array([[[0.0, 0.0, 9.0, 9.0]]], dtype=np.float32),
+            np.array([[0.9]], dtype=np.float32),
+        )
+        monkeypatch.setattr(
+            local_vision.ort, "InferenceSession", lambda *_, **__: session
+        )
+        monkeypatch.setattr(vision_module, "load_model", lambda *_: "model.onnx")
+        vision.config.dataset_labels = configured
+
+        vision._deploy_local_model()
+        result = vision.local_model({
+            "images": [np.zeros((10, 10, 3), dtype=np.uint8)],
+            "threshold": 0.5,
+            "get_dataset_labels": True,
+        })
+
+        assert result["output"][0]["labels"] == [name]
+        assert ("MS_COCO" in _warnings(vision)) is warned
 
 
 class TestPublishRouting:
