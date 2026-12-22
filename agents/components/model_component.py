@@ -583,11 +583,14 @@ class ModelComponent(Component):
             if self.model_client
             else getattr(self.config, "local_model_path", None)
         )
+        # get the goal of the component's action, when it is serving one
+        goal = self._main_goal_handle
         # Explicit publishing
         self._calls_publisher.publish(
             ModelCall.convert(
                 kind,
                 call_id=call_id,
+                goal_id=goal.goal_id if goal else None,
                 model=model or "",
                 # Leave a note in place of each image, sound or video
                 content=json.dumps(

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 from builtin_interfaces.msg import Time
 from sensor_msgs.msg import Image
+from unique_identifier_msgs.msg import UUID
 
 from agents.config import LLMConfig
 from agents.ros import ModelCall, Topic
@@ -152,6 +153,20 @@ class TestRecordedModelCalls:
         # Call again, with no image of its own
         llm_with_client._call_inference({"query": query})
         assert published[2].input_topics == []
+
+    def test_a_call_names_the_goal_the_component_is_serving(
+        self, llm_with_client, mock_model_client, published
+    ):
+        mock_model_client.inference.return_value = {"output": "done"}
+        llm_with_client._call_inference({"query": "test"})
+        # Serve a goal of the component's action
+        goal = MagicMock()
+        goal.goal_id = UUID(uuid=list(range(16)))
+        llm_with_client._main_goal_handle = goal
+        llm_with_client._call_inference({"query": "test"})
+
+        assert not any(published[0].goal_id.uuid) and not any(published[1].goal_id.uuid)
+        assert published[2].goal_id == published[3].goal_id == goal.goal_id
 
     def test_a_note_is_left_in_place_of_sound(
         self, llm_with_client, mock_model_client, published
