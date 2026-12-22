@@ -142,6 +142,8 @@ class TestSTTCreateInput:
         result = stt._create_input(topic=trigger)
         assert result is not None
         assert result["query"] == b"audio_bytes"
+        # Check the sound a recorded call names
+        assert stt._call_inputs == [("audio", mock_cb.msg)]
 
     def test_empty_returns_none(self, stt):
         trigger = Topic(name="audio", msg_type="Audio")

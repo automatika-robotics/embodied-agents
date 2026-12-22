@@ -196,6 +196,19 @@ class TestCortexConstruction:
         )
         assert comp.run_type == ComponentRunType.ACTION_SERVER
 
+    def test_the_topic_of_its_model_calls_has_no_process_id(
+        self, rclpy_init, mock_model_client
+    ):
+        comp = Cortex(
+            outputs=[Topic(name="out", msg_type="String")],
+            actions=[_make_mock_action()],
+            model_client=mock_model_client,
+            config=CortexConfig(),
+            component_name="test_cortex_calls",
+        )
+        assert comp.model_calls_topic.name == "cortex/model_calls"
+        assert [topic.name for topic in comp.recording_topics] == ["cortex/model_calls"]
+
     def test_with_db_client(self, rclpy_init, mock_model_client, mock_db_client):
         comp = Cortex(
             outputs=[Topic(name="out", msg_type="String")],

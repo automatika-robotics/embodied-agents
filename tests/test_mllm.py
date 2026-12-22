@@ -10,6 +10,7 @@ from agents.config import MLLMConfig
 from agents.ros import Topic, Image, StreamingString
 from agents.components.mllm import MLLM
 from agents.utils import get_prompt_template
+from sensor_msgs.msg import Image as ROSImage
 from std_msgs.msg import String as ROSString
 from tests.conftest import mock_component_internals
 from tests.test_vision import _SyntheticCamera, _callback, _image, _warnings
@@ -304,6 +305,29 @@ def _see(mllm, text):
     mock_img_cb.input_topic.msg_type = Image
     mllm.callbacks = {"img_in": mock_img_cb}
     return trigger
+
+
+class TestMLLMRecordedCalls:
+    @pytest.mark.parametrize("task", [None, "general"])
+    def test_a_recorded_call_names_the_topic_and_stamp_of_its_image(self, mllm, task):
+        trigger = _see(mllm, "what is this?")
+        frame = ROSImage()
+        frame.header.stamp.sec = 3
+        mllm.callbacks["img_in"].msg = frame
+        # Publish the model calls, as when a recipe records the component
+        mllm._calls_publisher = MagicMock()
+        mllm.get_ros_time = MagicMock(return_value=frame.header.stamp)
+        mllm.resolve_topic_name = lambda name: f"/{name}"
+        mllm.model_client.model_init_params = {}
+        mllm._task = task
+        mllm._publish_task_specific_outputs = MagicMock()
+
+        mllm._execution_step(topic=trigger)
+
+        request = mllm._calls_publisher.publish.call_args_list[0].args[0]
+        assert request.input_topics == ["/img_in"]
+        assert request.input_stamps[0].sec == 3
+        assert json.loads(request.content)["images"] == ["<array (4, 4, 3)>"]
 
 
 class TestMLLMHistory:

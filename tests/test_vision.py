@@ -57,6 +57,32 @@ def vision(rclpy_init, mock_model_client):
     return comp
 
 
+class TestVisionRecordedCalls:
+    @pytest.mark.parametrize("triggered", [False, True])
+    def test_a_recorded_call_names_the_topic_and_stamp_of_its_image(
+        self, vision, mock_model_client, triggered
+    ):
+        callbacks = {"image": _callback(_image(stamp=3.0), [[1]], name="image")}
+        vision.callbacks = {} if triggered else callbacks
+        vision.trig_callbacks = callbacks if triggered else {}
+        # Publish the model calls, as when a recipe records the component
+        vision._calls_publisher = MagicMock()
+        vision.get_ros_time = MagicMock(return_value=_image().header.stamp)
+        vision.resolve_topic_name = lambda name: f"/{name}"
+        mock_model_client.model_init_params = {}
+        mock_model_client.inference.return_value = {"output": []}
+
+        kwargs = {"topic": Topic(name="image", msg_type="Image")} if triggered else {}
+        vision._call_inference(vision._create_input(**kwargs))
+
+        request, answer = (
+            call.args[0] for call in vision._calls_publisher.publish.call_args_list
+        )
+        assert request.input_topics == ["/image"]
+        assert request.input_stamps[0].sec == 3
+        assert json.loads(answer.content) == {"output": []}
+
+
 class TestDetectionFrames:
     """Detections must carry the frame of the camera that made them —
     without it they cannot be placed in the world."""

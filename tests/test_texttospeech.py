@@ -1,6 +1,7 @@
 """Tests for TextToSpeech component — requires rclpy."""
 
 import io
+import json
 import sys
 import threading
 import time
@@ -13,6 +14,7 @@ from rclpy.clock import Clock
 from agents.clients import RoboMLWSClient
 from agents.config import TextToSpeechConfig
 from agents.ros import (
+    ModelCall,
     MutuallyExclusiveCallbackGroup,
     StreamingString,
     Topic,
@@ -729,6 +731,29 @@ class TestTTSStreamOutput:
         assert _wait_for(lambda: len(self._signals(speaker)) == 2)
 
         assert all(fields.get("stream") for _, fields in self._pieces(speaker))
+
+    @pytest.mark.parametrize("pieces", [1, 2])
+    def test_a_recorded_call_is_answered_at_the_end_of_its_stream(
+        self, speaker, mock_model_client, pieces
+    ):
+        sound = _wav(0.05)
+        mock_model_client.inference.return_value = {
+            "output": sound if pieces == 1 else iter([sound] * pieces)
+        }
+        mock_model_client.model_init_params = {}
+        # Publish the model calls, as when a recipe records the component
+        speaker._calls_publisher = MagicMock()
+        speaker._create_input = MagicMock(return_value={"query": "Hello."})
+        speaker._execution_step(text="Hello.")
+        published = speaker._calls_publisher.publish.call_args_list
+        assert _wait_for(lambda: len(published) == 2)
+
+        request, answer = (call.args[0] for call in published)
+        assert (request.kind, answer.kind) == (ModelCall.REQUEST, ModelCall.RESPONSE)
+        assert request.call_id == answer.call_id == 1
+        assert json.loads(answer.content) == {
+            "output": f"<{len(sound) * pieces} bytes>"
+        }
 
     def test_the_setting_is_not_used_when_playing_on_device(
         self, rclpy_init, mock_model_client
