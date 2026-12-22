@@ -14,6 +14,7 @@ from ..config import TextToSpeechConfig
 from ..ros import (
     ActionReturnType,
     Audio,
+    ModelCall,
     MutuallyExclusiveCallbackGroup,
     StreamingString,
     String,
@@ -670,14 +671,23 @@ class TextToSpeech(ModelComponent):
             result = self._call_inference(inference_input)
             if result:
                 output = result["output"]
+                size = 0
                 # A model that streams gives its audio in chunks, any
                 # other model as one piece
                 for chunk in output if isinstance(output, Iterator) else [output]:
+                    size += len(chunk)
                     if self._plays:
                         self._play(chunk, stops, turn, text)
                         text = ""
                     if not self._streams:
                         self._publish({"output": chunk})
+                # Publish the answer of a streamed call at the end of its stream
+                if self.config.stream:
+                    self._publish_call(
+                        ModelCall.RESPONSE,
+                        self._streamed_call,
+                        {"output": f"<{size} bytes>"},
+                    )
 
     def _warmup(self):
         """Warm up and stat check"""
