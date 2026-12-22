@@ -260,6 +260,7 @@ class MLLM(DepthLiftMixin, LLM):
         :rtype: dict[str, Any]
         """
         self._images = []  # image msgs for publishing
+        self._call_inputs = []  # the topic and msg of each image
         images = []  # image msg outputs as np arrays
         image_sources = []  # the topic of each image, for the history
         # The 3D latched msg and depth
@@ -291,6 +292,7 @@ class MLLM(DepthLiftMixin, LLM):
             if issubclass(msg_type, (Image, RGBD)):
                 images.append(item)
                 image_sources.append(i.input_topic.name)
+                self._call_inputs.append((i.input_topic.name, msg))
                 if msg is not None:
                     self._images.append(msg)  # Collect all images for publishing
                     if i.input_topic.name == self._lift_camera:
@@ -413,10 +415,11 @@ class MLLM(DepthLiftMixin, LLM):
         params = self.config._get_inference_params()
         params.pop("task", None)
         with self._inference_lock:
-            image, _ = self._grab_frame(topic_name, timeout)
+            image, msg = self._grab_frame(topic_name, timeout)
             if image is None:
                 return False, f"Could not get an image from '{topic_name}'"
 
+            self._call_inputs = [(topic_name, msg)]
             inference_input = {
                 "query": [{"role": "user", "content": query}],
                 "images": [image],
@@ -531,6 +534,7 @@ class MLLM(DepthLiftMixin, LLM):
                 return False, f"Could not get an image from '{topic_name}'"
             # get the frame for downstream lifting if needed
             self._images = [msg]
+            self._call_inputs = [(topic_name, msg)]
             self._lift_msg = msg if topic_name == self._lift_camera else None
             self._lift_depth = (
                 self._depth_snapshot() if self._lift_msg is not None else None
