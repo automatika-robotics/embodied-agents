@@ -325,6 +325,14 @@ class Cortex(ModelComponent, Monitor):
         # scratch for functions the planner writes, when the config allows it
         self._scratchpad: Optional[Scratchpad] = None
 
+    @property
+    def model_calls_topic(self) -> Topic:
+        """Get the topic of the model calls, named without the process id of the node
+
+        :rtype: Topic
+        """
+        return Topic(name="cortex/model_calls", msg_type="ModelCall")
+
     # =========================================================================
     # Monitor setup (called by the Launcher)
     # =========================================================================
