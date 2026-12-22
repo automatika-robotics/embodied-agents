@@ -695,6 +695,8 @@ class SpeechToText(ModelComponent):
             query = self.trig_callbacks[trigger.name].get_output()
             if query is None or len(query) == 0:
                 return None
+            # Keep the topic and msg of the sound for data recording when enabled
+            self._call_inputs = [(trigger.name, self.trig_callbacks[trigger.name].msg)]
         else:
             self.get_logger().error(
                 "Trigger topic not found. SpeechToText component needs to be given a valid trigger topic."
