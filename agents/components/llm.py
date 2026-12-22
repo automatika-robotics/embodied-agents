@@ -19,6 +19,7 @@ from ..ros import (
     Event,
     ExternalProcessorType,
     FixedInput,
+    ModelCall,
     StreamingString,
     String,
     Topic,
@@ -707,7 +708,9 @@ class LLM(ModelComponent):
         self._swallow_stream_ws = False
         # Empty the buffers before publishing, for the next reply to start clean
         rest = "".join(self.result_partial)
-        self.history.add_reply("".join(self.result_complete) + rest)
+        reply = "".join(self.result_complete) + rest
+        self.history.add_reply(reply)
+        self._publish_call(ModelCall.RESPONSE, self._streamed_call, {"output": reply})
         self.result_partial = []
         self.result_complete = []
 
