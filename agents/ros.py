@@ -4,12 +4,13 @@ import base64
 from array import array
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Union, Any, Dict, List, Optional, Tuple
+from typing import Callable, Union, Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from attrs import define, field, Factory
 from importlib.util import find_spec
 from rclpy.logging import get_logger
 
+from builtin_interfaces.msg import Time as ROSTime
 from sensor_msgs.msg import JointState as JointStateROS
 from geometry_msgs.msg import Pose as ROSPose
 from geometry_msgs.msg import PoseStamped as ROSPoseStamped
@@ -98,6 +99,7 @@ from automatika_embodied_agents.msg import (
 from automatika_embodied_agents.msg import (
     Audio as ROSAudio,
     Decision as ROSDecision,
+    ModelCall as ROSModelCall,
     StreamingString as ROSStreamingString,
     Video as ROSVideo,
     VoiceSignal as ROSVoiceSignal,
@@ -127,6 +129,7 @@ __all__ = [
     "StreamingString",
     "VoiceSignal",
     "VOICE_SIGNALS_TOPIC",
+    "ModelCall",
     "Decision",
     "Video",
     "Audio",
@@ -439,6 +442,63 @@ class VoiceSignal(SupportedType):
 
 # Topic on which the components that listen and speak publish their voice signals
 VOICE_SIGNALS_TOPIC = "voice_signals"
+
+
+class ModelCall(SupportedType):
+    """
+    Wraps the `automatika_embodied_agents.msg.ModelCall` message type.
+
+    This type represents the request of a model call or the answer to it. A
+    component publishes its model calls only when a recipe records it.
+
+    **ROS2 Message Type**: `automatika_embodied_agents/msg/ModelCall`
+    """
+
+    _ros_type = ROSModelCall
+
+    REQUEST: int = ROSModelCall.REQUEST
+    RESPONSE: int = ROSModelCall.RESPONSE
+
+    @classmethod
+    def convert(
+        cls,
+        output: int,
+        call_id: int = 0,
+        model: str = "",
+        content: str = "",
+        inputs: Sequence[Tuple[str, Any]] = (),
+        success: bool = True,
+        stamp: Optional[Any] = None,
+        **_,
+    ) -> ROSModelCall:
+        """
+        Takes the kind of a model call msg and what it holds to return a model call msg
+
+        :param output: REQUEST or RESPONSE
+        :param call_id: Number that pairs the request of a call with its answer
+        :param model: Checkpoint of the model called
+        :param content: The input of the call or its answer, as JSON
+        :param inputs: For REQUEST, the topic and the stamp of each image, sound or
+            video of the call
+        :param success: For RESPONSE, whether the model answered
+        :param stamp: When the request left or the answer arrived
+        :return: ROSModelCall
+        """
+        msg = ROSModelCall()
+        if stamp is not None:
+            msg.header.stamp = stamp
+        msg.kind = output
+        msg.call_id = call_id
+        msg.model = model
+        msg.content = content
+        for topic, input_stamp in inputs:
+            msg.input_topics.append(topic)
+            # Leave the stamp at zero for an input that came from no message
+            msg.input_stamps.append(
+                input_stamp if input_stamp is not None else ROSTime()
+            )
+        msg.success = success
+        return msg
 
 
 class Decision(SupportedType):
@@ -1049,6 +1109,7 @@ agent_types = [
     Audio,
     StreamingString,
     VoiceSignal,
+    ModelCall,
     Decision,
     Video,
     Detections,
