@@ -798,6 +798,7 @@ class Vision(DepthLiftMixin, ModelComponent):
         :rtype: dict[str, Any]
         """
         self._images = []
+        self._call_inputs = []  # the topic and msg of each image
         # Where the lifted camera's picture sits in this tick's results
         self._lift_index: Optional[int] = None
         # The 3D latched msg and depth
@@ -811,6 +812,7 @@ class Vision(DepthLiftMixin, ModelComponent):
                 if trigger.name == self._lift_camera:
                     self._lift_index, self._lift_msg = 0, msg
                     self._lift_depth = self._depth_snapshot()
+            self._call_inputs.append((trigger.name, msg))
             images = [self.trig_callbacks[trigger.name].get_output(clear_last=True)]
         else:
             images = []
@@ -825,6 +827,7 @@ class Vision(DepthLiftMixin, ModelComponent):
                         self._lift_index, self._lift_msg = len(images), msg
                         self._lift_depth = self._depth_snapshot()
                     images.append(item)
+                    self._call_inputs.append((name, msg))
                     if msg is not None:
                         self._images.append(msg)
 
