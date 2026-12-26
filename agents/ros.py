@@ -464,7 +464,6 @@ class ModelCall(SupportedType):
         cls,
         output: int,
         call_id: int = 0,
-        goal_id: Optional[Any] = None,
         model: str = "",
         content: str = "",
         inputs: Sequence[Tuple[str, Any]] = (),
@@ -477,7 +476,6 @@ class ModelCall(SupportedType):
 
         :param output: REQUEST or RESPONSE
         :param call_id: Number that pairs the request of a call with its answer
-        :param goal_id: Goal of the component's action that the call was made for
         :param model: Checkpoint of the model called
         :param content: The input of the call or its answer, as JSON
         :param inputs: For REQUEST, the topic and the stamp of each image, sound or
@@ -491,8 +489,6 @@ class ModelCall(SupportedType):
             msg.header.stamp = stamp
         msg.kind = output
         msg.call_id = call_id
-        if goal_id is not None:
-            msg.goal_id = goal_id
         msg.model = model
         msg.content = content
         for topic, input_stamp in inputs:
