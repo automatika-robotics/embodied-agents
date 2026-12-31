@@ -1,12 +1,12 @@
-from typing import Optional, List, Union, Dict, Callable, cast
 import json
-from pathlib import Path
 from enum import Enum
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Union, cast
 
 from ..clients.db_base import DBClient
 from ..clients.model_base import ModelClient
-from ..config import SemanticRouterConfig, LLMConfig
-from ..ros import String, Topic, Route, get_logger, Event, Action
+from ..config import LLMConfig, SemanticRouterConfig
+from ..ros import Action, Event, Route, StreamingString, String, Topic, get_logger
 from ..utils import validate_func_args
 from .llm import LLM
 
@@ -32,9 +32,11 @@ class SemanticRouter(LLM):
     This component can operate in three modes:
     1. **Vector Mode (Standard):** Uses a vector database to route inputs based on embedding similarity to route samples.
     2. **LLM Mode (Agentic):** Uses an LLM to intelligently analyze intent and route inputs via function calling.
-    3. **Decision Mode:** Uses a decision model to choose the route in one forward pass, without generating text. The model reads the intent of the input, as an LLM does, and gives a confidence for its choice, which works as the distance threshold does in vector mode.
+    3. **Decision Mode:** Uses a decision model to choose the route in one forward pass, without generating text. The model reads the intent of the input, as an LLM does, and gives a confidence for its choice, which works as the distance threshold does in vector mode. In this mode a route can also be given a yes/no `question` of its own instead of samples. It is asked in the same forward pass, and on a yes the input only goes to that route.
 
     The mode is determined automatically based on the client provided (`db_client` vs `model_client`, and for a `model_client`, whether its model is an LLM or a decision model).
+
+    A route is described to an LLM or a decision model by its `description` when it has one, and by its samples otherwise. A vector database always matches against the samples.
 
     :param inputs:
         A list of input text topics that this component will subscribe to.
@@ -99,9 +101,15 @@ class SemanticRouter(LLM):
     # ... define topics and routes ...
     model_client = GenericHTTPClient(GenericDecisionModel(name="lev", checkpoint="lev"), port=8090)
 
+    # A route decided by a question of its own, here to actions of other components
+    stop_route = Route(
+        routes_to=[Action(method=cortex.cancel_main_goal), Action(method=tts.stop_playback)],
+        question="Is the person telling the robot to stop?",
+    )
+
     router = SemanticRouter(
         inputs=[input_text],
-        routes=[route1, route2],
+        routes=[route1, route2, stop_route],
         default_route=route1,
         model_client=model_client,
         config=SemanticRouterConfig(router_name="my_decision_router", minimum_confidence=0.3),
@@ -123,13 +131,19 @@ class SemanticRouter(LLM):
         component_name: str,
         **kwargs,
     ):
-        self.allowed_inputs = {"Required": [String]}
-        self.allowed_outputs = {"Required": [String]}
+        self.allowed_inputs = {"Required": [[String, StreamingString]]}
+        self.allowed_outputs = {"Required": [[String, StreamingString]]}
 
         # Prepare output topics
         self.routes_dict: Dict[str, Route] = {}
         self._action_routes: Dict[Event, Union[Action, List[Action]]] = {}
-        topic_routes: List[Topic] = self._config_routes(inputs, routes, component_name)
+        topic_routes: List[Topic] = self._config_routes(
+            inputs,
+            routes,
+            component_name,
+            by_decision=bool(model_client and model_client.supports_decisions),
+            by_vectors=bool(db_client and not model_client),
+        )
 
         # validate outputs, inputs will be validated in parent
         self._validate_topics(topic_routes, self.allowed_outputs, "Outputs")
@@ -229,6 +243,10 @@ class SemanticRouter(LLM):
 
         # Initialize internal state
         self._current_payload: Optional[str] = None
+        self._speaker = ""  # who spoke the text being routed, if known
+        self._done = True  # whether the text being routed ends its turn
+        # the last interim text routed and where it went (turn, text, routes)
+        self._interim = (0, "", [])
         self._route_funcs: Dict[str, Callable] = {}
 
     def _get_route_name(
@@ -247,9 +265,18 @@ class SemanticRouter(LLM):
         raise ValueError(f"Unsupported route entity type: {type(entity)}")
 
     def _config_routes(
-        self, inputs: List[Topic], routes: List[Route], component_name: str
+        self,
+        inputs: List[Topic],
+        routes: List[Route],
+        component_name: str,
+        by_decision: bool,
+        by_vectors: bool,
     ) -> List[Topic]:
-        """Configure routes"""
+        """Configure routes
+
+        :param by_decision: Whether a decision model routes
+        :param by_vectors: Whether a vector DB routes
+        """
         route_topics = []
 
         for route in routes:
@@ -259,6 +286,15 @@ class SemanticRouter(LLM):
             if route_name in self.routes_dict:
                 raise ValueError(
                     f"Duplicate route detected: '{route_name}'. Routes must have unique destination names."
+                )
+
+            # NOTE: A vector DB needs samples, an LLM reads samples or description
+            # and only a decision model can answer a route's question
+            if not (
+                route.samples or (route.description and not by_vectors) or by_decision
+            ):
+                raise ValueError(
+                    f"Route '{route_name}' has nothing this router can route by. A vector DB needs samples, an LLM samples or a description, and only a decision model answers a question."
                 )
 
             # Determine the type of the route target (Topic/List[Topic] OR Action/List[Action])
@@ -286,7 +322,13 @@ class SemanticRouter(LLM):
                 route_topics.append(event_topic)
 
                 # Create a new route based on the new topic
-                new_route = Route(routes_to=event_topic, samples=route.samples)
+                new_route = Route(
+                    routes_to=event_topic,
+                    samples=route.samples,
+                    description=route.description,
+                    question=route.question,
+                    decision_threshold=route.decision_threshold,
+                )
                 self.routes_dict[event_topic.name] = (
                     new_route  # use the event topic name
                 )
@@ -316,6 +358,16 @@ class SemanticRouter(LLM):
                 self.routes_dict[route_name] = route
 
         return route_topics
+
+    def _deploy_local_model(self):
+        """Deploy the local LLM, which only a router that routes with an LLM
+        can route with"""
+        if self.routing_mode is not RouterMode.LLM:
+            raise RuntimeError(
+                f"a router in {self.routing_mode.value} mode has no local model "
+                "to route with"
+            )
+        super()._deploy_local_model()
 
     def custom_on_configure(self):
         self.get_logger().debug(f"Current Status: {self.health_status.value}")
@@ -399,6 +451,10 @@ class SemanticRouter(LLM):
             )
             return
 
+        # Record the route an interim text took
+        if not self._done and route_name not in self._interim[2]:
+            self._interim[2].append(route_name)
+
         # route.routes_to here is guaranteed to be Topic or List[Topic]
         # because _config_routes converts Actions to Event Topics.
         targets = (
@@ -407,7 +463,14 @@ class SemanticRouter(LLM):
 
         for target in targets:
             # We strictly expect Topics here (either external or internal event topics)
-            self.publishers_dict[target.name].publish(payload)
+            publisher = self.publishers_dict[target.name]
+            if self._done:
+                publisher.publish(payload, turn_id=self._turn, speaker=self._speaker)
+            # An interim text only goes to StreamingString topics
+            elif publisher.output_topic.msg_type is StreamingString:
+                publisher.publish(
+                    payload, turn_id=self._turn, speaker=self._speaker, done=False
+                )
 
     def _initialize_vector_routes(self):
         """(VECTOR MODE) Create routes by saving route samples in the database."""
@@ -454,13 +517,14 @@ class SemanticRouter(LLM):
             if self._current_payload:
                 self._publish_to_route(route_name, self._current_payload)
 
-        # Tool Description: Use samples from the Route object
+        # Tool Description: Use the description of the Route object, or its samples
         samples_str = ", ".join(f"'{s}'" for s in route.samples)
         description = {
             "type": "function",
             "function": {
                 "name": f"route_to_{route_name}",
-                "description": f"Route message to '{route_name}'. Use this for intents like: {samples_str}",
+                "description": f"Route message to '{route_name}'. "
+                + (route.description or f"Use this for intents like: {samples_str}"),
                 "parameters": {"type": "object", "properties": {}, "required": []},
             },
         }
@@ -471,19 +535,28 @@ class SemanticRouter(LLM):
 
     def _setup_decision_routes(self, routes: Dict[str, Route]):
         """(DECISION MODE) Make the routes the options of one choice question,
-        each described by its samples."""
+        each described by its description or its samples. A route with a
+        question of its own is not an option. Its question is asked in parallel"""
         self.get_logger().info("Initializing all routes in DECISION MODE")
-        self._route_question = {
-            "route": {
+        self._route_question: Dict[str, Dict] = {
+            f"{name}?": {"type": "noul", "instructions": route.question}
+            for name, route in routes.items()
+            if route.question
+        }
+        # Prefer description to samples, only use them when description not there
+        criteria = {
+            name: route.description
+            or "Use this for intents like: "
+            + ", ".join(f"'{s}'" for s in route.samples)
+            for name, route in routes.items()
+            if not route.question
+        }
+        if criteria:
+            self._route_question["route"] = {
                 "type": "choice",
                 "instructions": "Which route should handle this input?",
-                "criteria": {
-                    name: "Use this for intents like: "
-                    + ", ".join(f"'{s}'" for s in route.samples)
-                    for name, route in routes.items()
-                },
+                "criteria": criteria,
             }
-        }
 
     def _vector_mode_execution_step(self):
         """Vector mode execution"""
@@ -560,13 +633,28 @@ class SemanticRouter(LLM):
             "state": self._current_payload,
             "questions": self._route_question,
         })
-        answer = result["output"]["route"] if result else None
+        output = result["output"] if result else {}
+        answer = output.get("route")
+        # A yes to a route's own question takes the route, whatever the choice
+        asked = next(
+            (
+                name
+                for name, route in self.routes_dict.items()
+                if route.question
+                and output
+                and output[f"{name}?"]["noul"] >= route.decision_threshold
+            ),
+            None,
+        )
 
         # apply confidence threshold with default route
         confident = (
             answer and answer["confidence"] >= self._internal_config.minimum_confidence  # type: ignore
         )
-        if answer and (confident or not self.default_route):
+        # If the question route was answered then it takes precedence (in order)
+        if asked:
+            route_name = asked
+        elif answer and (confident or not self.default_route):
             route_name = answer["choice"]
         elif self.default_route:
             self.get_logger().info(f"Using default route: {self.default_route}")
@@ -596,11 +684,35 @@ class SemanticRouter(LLM):
         if not trigger:
             return
 
+        # Do not process text that is still being streamed. An interim text of
+        # a turn is routed when `interim_routing` is enabled.
+        msg = kwargs.get("msg")
+        done = getattr(msg, "done", True)
+        if not done and (
+            getattr(msg, "stream", False)
+            # interim routing is not applicable to llm routers
+            or not getattr(self._internal_config, "interim_routing", False)
+        ):
+            return
+        self._done = done
+        self._turn = getattr(msg, "turn_id", 0)
+        self._speaker = getattr(msg, "speaker", "")
+
         self.get_logger().debug(f"Received trigger on {trigger.name}")
-        self._current_payload = self.trig_callbacks[trigger.name].get_output()
+        self._current_payload = self.trig_callbacks[trigger.name].get_output(whole=True)
 
         if not self._current_payload:
             return
+
+        # Send same turn texts to the same route without rerouting
+        routed = (self._turn, self._current_payload) == self._interim[:2]
+        if routed and self._interim[2]:
+            for route_name in self._interim[2]:
+                self._publish_to_route(route_name, self._current_payload)
+            return
+        self._interim = (
+            (self._turn, self._current_payload, []) if not done else (0, "", [])
+        )
 
         self.get_logger().debug(f"Routing payload: {self._current_payload}")
 

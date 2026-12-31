@@ -3,4 +3,6 @@ std_msgs/Header header
 # String with streaming attributes
 bool stream  # Set to true for streaming responses
 bool done    # Set to false when streaming response is on-going
+uint32 turn_id  # The user's turn this text belongs to, 0 when there is none
 string data
+string speaker  # Who spoke, empty when unknown

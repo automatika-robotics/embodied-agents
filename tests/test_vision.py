@@ -1,7 +1,9 @@
 """Tests for the Vision component — requires rclpy."""
 
+import json
 from unittest.mock import MagicMock, PropertyMock
 
+import numpy as np
 import pytest
 
 from agents.components.vision import Vision
@@ -53,6 +55,32 @@ def vision(rclpy_init, mock_model_client):
     )
     mock_component_internals(comp)
     return comp
+
+
+class TestVisionRecordedCalls:
+    @pytest.mark.parametrize("triggered", [False, True])
+    def test_a_recorded_call_names_the_topic_and_stamp_of_its_image(
+        self, vision, mock_model_client, triggered
+    ):
+        callbacks = {"image": _callback(_image(stamp=3.0), [[1]], name="image")}
+        vision.callbacks = {} if triggered else callbacks
+        vision.trig_callbacks = callbacks if triggered else {}
+        # Publish the model calls, as when a recipe records the component
+        vision._calls_publisher = MagicMock()
+        vision.get_ros_time = MagicMock(return_value=_image().header.stamp)
+        vision.resolve_topic_name = lambda name: f"/{name}"
+        mock_model_client.model_init_params = {}
+        mock_model_client.inference.return_value = {"output": []}
+
+        kwargs = {"topic": Topic(name="image", msg_type="Image")} if triggered else {}
+        vision._call_inference(vision._create_input(**kwargs))
+
+        request, answer = (
+            call.args[0] for call in vision._calls_publisher.publish.call_args_list
+        )
+        assert request.input_topics == ["/image"]
+        assert request.input_stamps[0].sec == 3
+        assert json.loads(answer.content) == {"output": []}
 
 
 class TestDetectionFrames:
@@ -1112,6 +1140,53 @@ class TestSerializedRelaunch:
         assert rebuilt._inference_set == original._inference_set
         assert rebuilt.depth_topic.name == "depth"
         assert rebuilt.camera_info_topic.name == "cam_info"
+
+
+class TestLocalModelLabels:
+    """The local model names its classes from the config, else from the labels
+    stored inside its file, else as in COCO."""
+
+    @pytest.mark.parametrize(
+        "configured, stored, name, warned",
+        [
+            ({"0": "lift truck"}, {"0": "forklift"}, "lift truck", False),
+            (None, {"0": "forklift"}, "forklift", False),
+            (None, None, "person", True),
+        ],
+        ids=["config", "model_file", "coco"],
+    )
+    def test_where_the_labels_come_from(
+        self, vision, monkeypatch, configured, stored, name, warned
+    ):
+        pytest.importorskip("onnxruntime")
+        from agents.components import vision as vision_module
+        from agents.utils import local_vision
+
+        session = MagicMock()
+        session.get_inputs.return_value = []
+        session.get_modelmeta.return_value.custom_metadata_map = (
+            {"dataset_labels": json.dumps(stored)} if stored else {}
+        )
+        session.run.return_value = (
+            np.array([[0]]),
+            np.array([[[0.0, 0.0, 9.0, 9.0]]], dtype=np.float32),
+            np.array([[0.9]], dtype=np.float32),
+        )
+        monkeypatch.setattr(
+            local_vision.ort, "InferenceSession", lambda *_, **__: session
+        )
+        monkeypatch.setattr(vision_module, "load_model", lambda *_: "model.onnx")
+        vision.config.dataset_labels = configured
+
+        vision._deploy_local_model()
+        result = vision.local_model({
+            "images": [np.zeros((10, 10, 3), dtype=np.uint8)],
+            "threshold": 0.5,
+            "get_dataset_labels": True,
+        })
+
+        assert result["output"][0]["labels"] == [name]
+        assert ("MS_COCO" in _warnings(vision)) is warned
 
 
 class TestPublishRouting:

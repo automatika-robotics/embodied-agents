@@ -76,7 +76,7 @@ Write messages for that reader: a failure reason should say what went wrong in t
 
 ## Defining a Component Fallback
 
-Use `@component_fallback` for methods intended as recovery actions (model switching, local fallback). They follow the same contract and are also discoverable as tools. Only a component's own fallback methods are accepted by `on_component_fail()` or `on_algorithm_fail()`. Unlike an action, a fallback also runs while the component is inactive or still activating, since recovery happens before the component is healthy again:
+Use `@component_fallback` for methods intended only as recovery actions, such as the local fallback. They follow the same contract, but Cortex does not offer them to its planner: a fallback is for a recipe to set. `on_component_fail()` and `on_algorithm_fail()` accept a component's own fallback methods and its own actions. Unlike an action declared with `active=True`, a fallback also runs while the component is inactive or still activating, since recovery happens before the component is healthy again:
 
 ```python
 from agents.ros import ActionReturnType, component_fallback
@@ -102,23 +102,23 @@ class MyComponent(ModelComponent):
 
 A `True` success resets the component's health status. A failure is logged with its reason, and the next retry or the next fallback in the list takes over.
 
-See [Model-Specific Fallbacks](./advanced_component.md#model-specific-fallbacks) for the built-in `fallback_to_local()` and `change_model_client()` methods.
+See [Model-Specific Fallbacks](./advanced_component.md#model-specific-fallbacks) for the built-in `fallback_to_local()` fallback and the `change_model_client()` action.
 
 ## How Actions Are Discovered
 
 Cortex does not scan components itself. The `Launcher` builds a `SystemActionRegistry`, sugarcoat's catalogue of everything the stack can be asked to do by name, from every component in the recipe, whatever process it runs in, and hands it to Cortex. When Cortex activates, it walks that registry and turns its entries into tools:
 
-- A method decorated with `@component_action` or `@component_fallback` becomes a tool when its decorator carries a description. The description is used whole, so what the planner sees is exactly what the component author wrote. A method without a description is not offered.
+- A method decorated with `@component_action` becomes a tool when its decorator carries a description. The description is used whole, so what the planner sees is exactly what the component author wrote. A method without a description is not offered.
 - An action server becomes a `send_goal_to_<server_name>` tool and a service a `send_request_to_<service_name>` tool, see [Action Servers as Tools](#action-servers-as-tools).
 - An action a robot or sensor plugin contributes becomes a `<plugin id>-<action>` tool, with the tool description the plugin's own registry gives it. It is built by the plugin's factory from the call's arguments and runs in Cortex's process, where the plugin lives.
 
 Tool names for methods are namespaced as `{component_name}-{method_name}` (e.g. `vision-take_picture`, `tts-say`). Cortex keeps the registry reference behind every tool, `{component_name}/{name}`, and dispatches a call by what the entry is: a method runs through the Monitor's own resolver over the component's `ExecuteMethod` service, a goal goes to the action server, a request to the service.
 
-Lifecycle methods (`start`, `stop`, `restart`, `reconfigure`, `set_param`, `set_params`, `broadcast_status`) are filtered out — they are managed by the Monitor, not by the planner. Cortex's own actions and the Monitor's methods are left out as well.
+Lifecycle methods (`start`, `stop`, `restart`, `reconfigure`, `set_param`, `set_params`, `broadcast_status`) are filtered out — they are managed by the Monitor, not by the planner. So are the methods a component declares with `@component_fallback`, such as `fallback_to_local`: a planner that tries them switches models for no reason. Cortex's own actions and the Monitor's methods are left out as well.
 
 ### Planning and Execution Phases
 
-Cortex keeps two tool sets: the planner's, used while it builds a plan, and the executor's, used while it carries the plan out. The `phase` argument of `agents.ros.component_action` decides where an action is registered. The wrapper writes the phase into the description dict the decorator stores, beside `type` and `function`, which is how it reaches Cortex through the registry. Sugarcoat's own decorator has no such argument, and fallbacks are always execution tools.
+Cortex keeps two tool sets: the planner's, used while it builds a plan, and the executor's, used while it carries the plan out. The `phase` argument of `agents.ros.component_action` decides where an action is registered. The wrapper writes the phase into the description dict the decorator stores, beside `type` and `function`, which is how it reaches Cortex through the registry. Sugarcoat's own decorator has no such argument.
 
 | `phase` | Registered with | Use for |
 |---|---|---|
@@ -199,8 +199,9 @@ All `ModelComponent` subclasses also inherit:
 
 | Action | Description |
 |---|---|
-| `fallback_to_local()` | Switch from remote client to built-in local model |
 | `change_model_client(model_client_name)` | Hot-swap to a registered additional model client |
+
+They also inherit the fallback `fallback_to_local()`, which switches from the remote client to the built-in local model. As a fallback it is not offered to the planner.
 
 Action server components also inherit `cancel_main_goal()`, which stops the goal their main action server is running.
 

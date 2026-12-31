@@ -1,10 +1,23 @@
 from abc import abstractmethod
 import inspect
+import itertools
 import json
 import queue
 import threading
-from typing import Any, Optional, Sequence, Union, List, Dict, Type, MutableMapping
+from typing import (
+    Any,
+    Optional,
+    Sequence,
+    Union,
+    List,
+    Dict,
+    Tuple,
+    Type,
+    Mapping,
+    MutableMapping,
+)
 import msgpack
+import numpy as np
 
 from ..clients.model_base import ModelClient
 from ..clients.roboml import RoboMLWSClient
@@ -14,12 +27,15 @@ from ..ros import (
     ExecuteMethod,
     ServiceClientHandler,
     FixedInput,
+    ModelCall,
     Topic,
     SupportedType,
     MutuallyExclusiveCallbackGroup,
     Event,
+    component_action,
     component_fallback,
 )
+from ..utils import get_stamp
 from .component_base import Component
 
 # Python3.8 compatible NoneType
@@ -62,6 +78,29 @@ class ModelComponent(Component):
         )
 
         self._additional_model_clients: Optional[Dict[str, ModelClient]] = None
+
+        # For publishing model calls when a recipe records the component
+        self._calls_publisher = None
+        self._call_ids = itertools.count(1)
+        self._streamed_call = 0  # call whose answer is still being streamed
+        # The topic and msg of each image, sound or video of the next call
+        self._call_inputs: List[Tuple[str, Any]] = []
+
+    @property
+    def model_calls_topic(self) -> Topic:
+        """Get the topic of the model calls
+
+        :rtype: Topic
+        """
+        return Topic(name=f"{self.node_name}/model_calls", msg_type="ModelCall")
+
+    @property
+    def recording_topics(self) -> List[Topic]:
+        """Get the topics a recording of the component adds to its inputs and outputs
+
+        :rtype: List[Topic]
+        """
+        return [self.model_calls_topic]
 
     @property
     def additional_model_clients(self) -> Optional[Dict[str, ModelClient]]:
@@ -169,7 +208,7 @@ class ModelComponent(Component):
             f"Component '{self.node_name}' switched to local model for inference.",
         )
 
-    @component_fallback(
+    @component_action(
         description={
             "type": "function",
             "function": {
@@ -279,6 +318,13 @@ class ModelComponent(Component):
         # get inference params
         self.inference_params = self.config.get_inference_params()
 
+        # Publish the model calls when a recipe records the component
+        if self.config._recorded:
+            topic = self.model_calls_topic
+            self._calls_publisher = self.create_publisher(
+                topic.ros_msg_type, topic.name, topic.qos_profile.to_ros()
+            )
+
         # Initialize model
         if self.model_client:
             self.model_client.check_connection()
@@ -354,6 +400,10 @@ class ModelComponent(Component):
         # Destroy any stream timer if it exists
         if hasattr(self, "__stream_timer"):
             self.destroy_timer(self.__stream_timer)
+
+        if self._calls_publisher:
+            self.destroy_publisher(self._calls_publisher)
+            self._calls_publisher = None
 
     def _validate_output_topics(self) -> None:
         """
@@ -481,6 +531,85 @@ class ModelComponent(Component):
         )
 
     def _call_inference(
+        self, inference_input: Dict, unpack: bool = False
+    ) -> Optional[MutableMapping]:
+        """Call model inference, and publish the call when a recipe records the component"""
+        if not self._calls_publisher:
+            return self._infer(inference_input, unpack)
+
+        call_id = next(self._call_ids)
+        # Publish the request before the client changes its input
+        self._publish_call(
+            ModelCall.REQUEST, call_id, inference_input, self._call_inputs
+        )
+        # Keep the inputs of this call out of the next one
+        self._call_inputs = []
+        result = self._infer(inference_input, unpack)
+        # Leave the answer of a streamed call to the end of its stream
+        if getattr(self.config, "stream", False):
+            self._streamed_call = call_id
+            return result
+        # Keep the answer of the model, without the request some clients return with it
+        kept = ("output", "tool_calls", "thinking")
+        # Publish answer
+        self._publish_call(
+            ModelCall.RESPONSE,
+            call_id,
+            {key: result[key] for key in kept if key in result} if result else None,
+        )
+        return result
+
+    def _publish_call(
+        self,
+        kind: int,
+        call_id: int,
+        content: Optional[Mapping],
+        inputs: Sequence[Tuple[str, Any]] = (),
+    ) -> None:
+        """Publish the request of a model call or the answer to it, when a recipe
+        records the component
+
+        :param kind: `ModelCall.REQUEST` or `ModelCall.RESPONSE`
+        :param call_id: Number of the call
+        :param content: The input of the call or its answer, None for a call that failed
+        :param inputs: The topic and the message of each image, sound or video of
+            a request
+        """
+        if not self._calls_publisher:
+            return
+        # get the model checkpoint
+        model = (
+            self.model_client.model_init_params.get("checkpoint")
+            if self.model_client
+            else getattr(self.config, "local_model_path", None)
+        )
+        # Explicit publishing
+        self._calls_publisher.publish(
+            ModelCall.convert(
+                kind,
+                call_id=call_id,
+                model=model or "",
+                # Leave a note in place of each image, sound or video
+                content=json.dumps(
+                    content or {},
+                    default=lambda value: (
+                        f"<array {value.shape}>"
+                        if isinstance(value, np.ndarray)
+                        else f"<{len(value)} bytes>"
+                        if isinstance(value, (bytes, bytearray))
+                        else str(value)
+                    ),
+                ),
+                inputs=[
+                    (self.resolve_topic_name(topic), get_stamp(msg))
+                    for topic, msg in inputs
+                ],
+                success=bool(content),
+                stamp=self.get_ros_time(),
+            )
+        )
+
+    def _infer(
         self, inference_input: Dict, unpack: bool = False
     ) -> Optional[MutableMapping]:
         """Call model inference"""

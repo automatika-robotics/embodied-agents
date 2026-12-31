@@ -90,7 +90,7 @@ def toggle_led():
 
 
 # -- Cortex: the planner / monitor --
-# create a topic to capture outputs from cortex when an action is not needed
+# create a topic to capture the text of cortex
 cortex_output = Topic(name="cortex_output", msg_type="StreamingString")
 
 # create the component

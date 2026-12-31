@@ -1,5 +1,6 @@
 from .history import (
     ChatHistory,
+    HeldReply,
     estimate_tokens,
     matches_phrase,
     resolve_history_budget,
@@ -35,6 +36,7 @@ from .utils import (
 __all__ = [
     "_LANGUAGE_CODES",
     "ChatHistory",
+    "HeldReply",
     "estimate_tokens",
     "matches_phrase",
     "resolve_history_budget",

@@ -32,6 +32,7 @@ from ..utils import (
     draw_detection_bounding_boxes,
     get_stamp,
 )
+from ..utils.local_models import default_local_model
 from ..utils.perception3d import resolve_lift_camera
 from .depth_lift import DepthLiftMixin
 from .model_component import ModelComponent
@@ -324,18 +325,18 @@ class Vision(DepthLiftMixin, ModelComponent):
             return  # already deployed
         from ..utils.local_vision import LocalVisionModel, _MS_COCO_LABELS
 
-        if not self.config.dataset_labels:
-            self.get_logger().warning(
-                "No dataset labels provided for the local model, using default MS_COCO labels"
-            )
-            self.config.dataset_labels = _MS_COCO_LABELS
-
         # Auto-enable config flag
         self.config.enable_local_classifier = True
 
         self.local_model = LocalVisionModel(
             model_path=load_model(
-                "local_classifier", self.config.local_classifier_model_path
+                "local_classifier",
+                self.config.local_classifier_model_path
+                or default_local_model(
+                    "classifier",
+                    self.config.device_local_classifier,
+                    logger_name=self.node_name,
+                ),
             ),
             ncpu=self.config.ncpu_local_classifier,
             device=self.config.device_local_classifier,
@@ -343,6 +344,12 @@ class Vision(DepthLiftMixin, ModelComponent):
             input_width=self.config.input_width,
             dataset_labels=self.config.dataset_labels,
         )
+        # When class labels not provided in file or config, use coco labels
+        if not self.local_model.dataset_labels:
+            self.get_logger().warning(
+                "No dataset labels provided for the local model, using default MS_COCO labels"
+            )
+            self.local_model.dataset_labels = _MS_COCO_LABELS
 
     def custom_on_deactivate(self):
         # if visualization is enabled, shutdown the thread
@@ -791,6 +798,7 @@ class Vision(DepthLiftMixin, ModelComponent):
         :rtype: dict[str, Any]
         """
         self._images = []
+        self._call_inputs = []  # the topic and msg of each image
         # Where the lifted camera's picture sits in this tick's results
         self._lift_index: Optional[int] = None
         # The 3D latched msg and depth
@@ -804,6 +812,7 @@ class Vision(DepthLiftMixin, ModelComponent):
                 if trigger.name == self._lift_camera:
                     self._lift_index, self._lift_msg = 0, msg
                     self._lift_depth = self._depth_snapshot()
+            self._call_inputs.append((trigger.name, msg))
             images = [self.trig_callbacks[trigger.name].get_output(clear_last=True)]
         else:
             images = []
@@ -818,6 +827,7 @@ class Vision(DepthLiftMixin, ModelComponent):
                         self._lift_index, self._lift_msg = len(images), msg
                         self._lift_depth = self._depth_snapshot()
                     images.append(item)
+                    self._call_inputs.append((name, msg))
                     if msg is not None:
                         self._images.append(msg)
 

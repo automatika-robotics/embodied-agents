@@ -28,7 +28,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install --break-system-packages sphinx myst_parser sphinx-copybutton sphinx-autodoc2 sphinx-design linkify-it-py sphinx-sitemap shibuya
+          pip install --break-system-packages sphinx myst_parser sphinx-copybutton sphinx-autodoc2 sphinx-design "linkify-it-py<3" sphinx-sitemap shibuya
 
       - name: Sphinx build
         run: |

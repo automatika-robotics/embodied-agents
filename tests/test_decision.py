@@ -10,7 +10,13 @@ from agents.clients.model_base import ModelClient
 from agents.components.component_base import Component
 from agents.components.decision import DecisionComponent
 from agents.config import DecisionConfig
-from agents.ros import ActionReturnType, Decision, Topic, component_action
+from agents.ros import (
+    ActionReturnType,
+    Decision,
+    StreamingString,
+    Topic,
+    component_action,
+)
 from tests.conftest import mock_component_internals
 from tests.test_vision import _callback
 
@@ -364,6 +370,18 @@ class TestAskingOnTrigger:
         decider.publishers_dict["decider/room"].publish.assert_called_once_with(
             CHOICE, id="room"
         )
+
+    def test_a_text_that_is_not_final_is_not_asked_about(
+        self, decider, decision_client
+    ):
+        speech = Topic(name="speech", msg_type="StreamingString")
+        interim = StreamingString.convert("Stop right", turn_id=7, done=False)
+        decider._execution_step(topic=speech, msg=interim)
+        decision_client.inference.assert_not_called()
+
+        final = StreamingString.convert("Stop right now!", turn_id=7)
+        decider._execution_step(topic=speech, msg=final)
+        decision_client.inference.assert_called_once()
 
     def test_nothing_is_asked_without_inputs(self, decider, decision_client):
         for callback in decider.callbacks.values():

@@ -52,10 +52,13 @@ class GenericHTTPClient(ModelClient):
         :param model: The model to be used for inference.
         :type model: Union[Model, Dict]
         :param host: The hostname of the API server. May include a scheme to
-                     target a TLS endpoint (e.g. ``https://api.openai.com/v1``),
+                     target a TLS endpoint (e.g. ``https://api.openai.com``),
                      in which case it is used verbatim and ``port`` is ignored;
                      a bare host (the default ``127.0.0.1``) is prefixed with
-                     ``http`` and the ``port`` appended.
+                     ``http`` and the ``port`` appended. The client adds the
+                     ``/v1/...`` path itself, so leave ``/v1`` out. A path
+                     prefix is kept: ``https://example.com/llm`` is called at
+                     ``https://example.com/llm/v1/chat/completions``.
         :type host: str
         :param port: The port of the API server.
         :type port: Optional[int]
